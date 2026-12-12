@@ -51,6 +51,7 @@ export default function MatchList({
   onExportDay,
   onExportTournament,
   onImportFile,
+  onSummary,
   onDeleteMatch,
   onDeleteDay,
   onDeleteTournament,
@@ -122,6 +123,14 @@ export default function MatchList({
                 </span>
               </button>
               <div className="group-actions">
+                {onSummary && (
+                  <button
+                    className="btn btn-small btn-primary"
+                    onClick={() => onSummary({ type: group.type, value: group.exportValue, title: group.title })}
+                  >
+                    <Icon name="trophy" /> Summary
+                  </button>
+                )}
                 <label className="btn btn-small btn-secondary">
                   <Icon name="upload" /> Import
                   <input type="file" accept=".json,.boxcricket.json,application/json" onChange={onImportFile} hidden />

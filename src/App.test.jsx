@@ -204,3 +204,20 @@ describe('App - navigation', () => {
     })
   })
 })
+
+describe('App - summary screen', () => {
+  it('opens the summary from the match library and returns home', async () => {
+    const id = await createMatch({
+      teamA: 'Strikers', teamB: 'Titans', totalOvers: 2, playersPerSide: 3,
+      teamAPlayers: ['Ravi', 'Anil', 'Suresh'], teamBPlayers: ['Kiran', 'Manoj', 'Vijay'], tournamentName: 'Cup',
+    })
+    await addBall({ matchId: id, innings: 1, batsmanIndex: 0, bowlerIndex: 0, bowlerName: 'Kiran', runs: 4, isExtra: false, isWicket: false })
+    render(<App />)
+    await waitFor(() => screen.getByRole('button', { name: /Summary/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Summary/ }))
+    await waitFor(() => expect(screen.getByText('🏏 Best Batsman')).toBeInTheDocument())
+    expect(screen.getAllByText('Ravi').length).toBeGreaterThan(0)
+    fireEvent.click(screen.getByText('←'))
+    await waitFor(() => expect(screen.getByText('New Match')).toBeInTheDocument())
+  })
+})

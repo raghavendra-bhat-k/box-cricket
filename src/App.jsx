@@ -6,6 +6,7 @@ import Scoring from './components/Scoring'
 import ScoringV2 from './components/ScoringV2'
 import Scorecard from './components/Scorecard'
 import Settings from './components/Settings'
+import TournamentSummary from './components/TournamentSummary'
 import Icon from './components/Icon'
 import { loadSettings, saveSettings } from './settings'
 import { exportDebugLog } from './utils/debug'
@@ -44,6 +45,7 @@ export default function App() {
   const [importError, setImportError] = useState('')
   const [importChoices, setImportChoices] = useState({})
   const [settings, setSettings] = useState(() => loadSettings())
+  const [summaryGroup, setSummaryGroup] = useState(null)
 
   function updateSettings(next) {
     setSettings(next)
@@ -146,6 +148,10 @@ export default function App() {
     return <Settings settings={settings} onChange={updateSettings} onBack={goHome} onExportDebugLog={exportDebugLog} />
   }
 
+  if (screen === 'summary' && summaryGroup) {
+    return <TournamentSummary group={summaryGroup} onBack={goHome} />
+  }
+
   if (screen === 'new') {
     return <NewMatch onBack={goHome} onStart={startMatch} rematchFrom={rematchFrom} appVersion={settings.guidedScoring ? 2 : 1} />
   }
@@ -196,6 +202,10 @@ export default function App() {
         onExportDay={dayKey => sharePayload(exportDayPayload(dayKey))}
         onExportTournament={name => sharePayload(exportTournamentPayload(name))}
         onImportFile={handleImportFile}
+        onSummary={group => {
+          setSummaryGroup(group)
+          setScreen('summary')
+        }}
         onDeleteMatch={async id => {
           await deleteMatch(id)
           setRefreshKey(k => k + 1)

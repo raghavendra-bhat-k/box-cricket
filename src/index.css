@@ -1316,3 +1316,159 @@ body {
   border: none;
   margin: 0 !important;
 }
+
+/* Tournament / match-day summary */
+.summary-title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 8px 0 12px;
+}
+.summary-title strong {
+  font-size: 18px;
+  color: var(--green-dark);
+}
+.summary-title small,
+.summary-hint {
+  color: var(--text-light);
+  font-size: 12px;
+}
+.summary-hint {
+  margin: 4px 0 8px;
+}
+.summary-empty {
+  color: var(--text-light);
+  text-align: center;
+  margin: 32px 0;
+}
+.summary-chips,
+.summary-tabs {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.summary-chips button,
+.summary-tabs button {
+  border: 1px solid var(--border);
+  background: var(--card-bg);
+  color: var(--text);
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.summary-tabs button {
+  flex: 1;
+}
+.summary-chips button.selected,
+.summary-tabs button.selected {
+  background: var(--green-dark);
+  border-color: var(--green-dark);
+  color: white;
+}
+.summary-awards {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.award-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 0;
+  border-left: 4px solid var(--green-light);
+}
+.award-label {
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-light);
+}
+.award-name {
+  font-size: 18px;
+  color: var(--green-dark);
+}
+.award-figure {
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.award-reason {
+  font-size: 13px;
+  color: var(--text-light);
+  margin: 2px 0 0;
+}
+.breakdown-list {
+  list-style: none;
+  padding: 0;
+  margin: 6px 0 0;
+  display: grid;
+  gap: 6px;
+}
+.breakdown-list li {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  column-gap: 8px;
+  font-size: 13px;
+}
+.breakdown-list li strong {
+  font-variant-numeric: tabular-nums;
+  color: var(--green-dark);
+}
+.breakdown-list li strong.neg {
+  color: var(--red);
+}
+.breakdown-list li small {
+  grid-column: 1 / -1;
+  color: var(--text-light);
+  font-size: 11px;
+}
+.summary-table-wrap {
+  overflow-x: auto;
+}
+.summary-table td,
+.summary-table th {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.summary-table .summary-row {
+  cursor: pointer;
+}
+.summary-table .summary-detail td {
+  white-space: normal;
+  background: var(--bg);
+}
+.summary-table .summary-detail ul {
+  margin: 0;
+  padding-left: 16px;
+  font-size: 12px;
+}
+.sort-btn {
+  background: none;
+  border: none;
+  color: inherit;
+  font: inherit;
+  padding: 0;
+  cursor: pointer;
+  text-decoration: underline dotted;
+}
+.sort-btn.active {
+  text-decoration: none;
+}
+.summary-formula-btn,
+.summary-share {
+  width: 100%;
+  margin-top: 8px;
+}
+.summary-formula {
+  margin-top: 8px;
+  font-size: 13px;
+}
+.summary-formula ul {
+  padding-left: 18px;
+  margin: 8px 0;
+  display: grid;
+  gap: 4px;
+}
