@@ -614,3 +614,65 @@ describe('ScoringV2 - innings and match end', () => {
     await waitFor(() => expect(screen.getByText('End of 1st Innings')).toBeInTheDocument())
   })
 })
+
+describe('ScoringV2 - wicket off a wide or no-ball', () => {
+  it('records a run out off a no-ball as a no-ball wicket', async () => {
+    const id = await createV2Match()
+    renderV2(id)
+    await waitFor(() => screen.getByText('W'))
+    fireEvent.click(screen.getByText('W'))
+    fireEvent.click(screen.getByText('Run Out'))
+    await waitFor(() => expect(screen.getByText('Delivery')).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: 'No Ball' }))
+    fireEvent.click(screen.getByText('Confirm Wicket'))
+    await waitFor(async () => {
+      const balls = await getBalls(id, 1)
+      expect(balls).toHaveLength(1)
+      expect(balls[0]).toMatchObject({ isWicket: true, dismissalType: 'run out', isExtra: true, extraType: 'noBall', extraRuns: 1 })
+    })
+    // 1 no-ball penalty, 1 wicket, no legal ball bowled.
+    await waitFor(() => expect(screen.getByText(/Team A: 1\/1/)).toBeInTheDocument())
+  })
+
+  it('records stumped off a wide and hides the no-ball option', async () => {
+    const id = await createV2Match()
+    renderV2(id)
+    await waitFor(() => screen.getByText('W'))
+    fireEvent.click(screen.getByText('W'))
+    fireEvent.click(screen.getByText('Stumped'))
+    await waitFor(() => expect(screen.getByText('Delivery')).toBeInTheDocument())
+    expect(screen.queryByRole('button', { name: 'No Ball' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Wide' }))
+    fireEvent.click(screen.getByText('Confirm Wicket'))
+    await waitFor(async () => {
+      const balls = await getBalls(id, 1)
+      expect(balls[0]).toMatchObject({ isWicket: true, dismissalType: 'stumped', isExtra: true, extraType: 'wide', extraRuns: 1 })
+    })
+  })
+
+  it('offers the delivery choice in the guided wicket flow too', async () => {
+    const id = await createV2Match()
+    renderV2(id, { guidedScoring: true, detailedWicket: true, toss: false, openingBatsmen: false, forceBowlerEachOver: false })
+    await waitFor(() => screen.getByText('W'))
+    fireEvent.click(screen.getByText('W'))
+    fireEvent.click(screen.getByText('Hit Wicket'))
+    await waitFor(() => expect(screen.getByText('Delivery')).toBeInTheDocument())
+    fireEvent.click(screen.getByRole('button', { name: 'Wide' }))
+    fireEvent.click(screen.getByText('Confirm Wicket'))
+    await waitFor(async () => {
+      const balls = await getBalls(id, 1)
+      expect(balls[0]).toMatchObject({ isWicket: true, dismissalType: 'hit wicket', extraType: 'wide' })
+    })
+  })
+})
+
+describe('ScoringV2 - manual swap survives undo', () => {
+  it('keeps the swapped striker after undoing a later ball', async () => {
+    const id = await createV2Match({ totalOvers: 5 })
+    await addBall({ matchId: id, innings: 1, batsmanIndex: 0, bowlerIndex: 0, runs: 0, isExtra: false, isWicket: false })
+    await addBall({ matchId: id, innings: 1, batsmanIndex: 1, bowlerIndex: 0, runs: 0, isExtra: false, isWicket: false })
+    renderV2(id)
+    // Bob (1) faced the last ball after a manual swap, so Bob is on strike.
+    await waitFor(() => expect(screen.getByText('*Bob')).toBeInTheDocument())
+  })
+})

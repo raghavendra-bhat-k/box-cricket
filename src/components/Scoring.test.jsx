@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, within, act } from '@testing-library/react'
 import Scoring from './Scoring'
 import db, { createMatch, addBall, getBalls } from '../db'
 
@@ -537,8 +537,10 @@ describe('Scoring - remove player', () => {
     fireEvent.click(screen.getByText('Remove Player'))
 
     await waitFor(() => {
+      // 6 players on team A; the two openers at the crease can't be removed.
       const removeButtons = screen.getAllByText('Remove')
-      expect(removeButtons.length).toBe(6) // 6 players on team A
+      expect(removeButtons.length).toBe(4)
+      expect(screen.getAllByText('Has batted').length).toBe(2)
     })
   })
 })
@@ -960,13 +962,14 @@ describe('Scoring - remove player action', () => {
     await waitFor(() => screen.getByText('Remove Player'))
     fireEvent.click(screen.getByText('Remove Player'))
 
-    await waitFor(() => screen.getByText('Alice'))
+    await waitFor(() => screen.getByText('Charlie'))
     const removeBtns = screen.getAllByText('Remove')
-    fireEvent.click(removeBtns[0]) // Remove Alice
+    fireEvent.click(removeBtns[0]) // Remove Charlie (Alice & Bob are at the crease)
 
     await waitFor(async () => {
       const m = await db.matches.get(id)
-      expect(m.teamA.players).not.toContain('Alice')
+      expect(m.teamA.players).not.toContain('Charlie')
+      expect(m.teamA.players).toContain('Alice')
       expect(m.teamA.players).toContain('Bob')
     })
   })
@@ -1239,5 +1242,264 @@ describe('Scoring - wicket display shows runs', () => {
     await waitFor(() => {
       expect(screen.getByText('W2')).toBeInTheDocument()
     })
+  })
+})
+
+// ─── Fixes: strike & lineup integrity ───────────────────────────
+
+async function recordBowledWicket() {
+  fireEvent.click(screen.getByRole('button', { name: 'W' }))
+  await waitFor(() => screen.getByText('Bowled'))
+  fireEvent.click(screen.getByText('Bowled'))
+  await waitFor(() => screen.getByText('Confirm'))
+  fireEvent.click(screen.getByText('Confirm'))
+}
+
+describe('Scoring - manual swap survives undo and reload', () => {
+  it('keeps the swapped striker after undoing a later ball', async () => {
+    const id = await createTestMatch()
+    renderScoring(id)
+    await waitFor(() => screen.getByText('*Alice'))
+
+    fireEvent.click(screen.getByRole('button', { name: '0' })) // Alice faces a dot
+    await waitFor(async () => expect(await getBalls(id, 1)).toHaveLength(1))
+    fireEvent.click(screen.getByText('Swap Striker'))
+    await waitFor(() => screen.getByText('*Bob'))
+    fireEvent.click(screen.getByRole('button', { name: '0' })) // Bob faces a dot
+    await waitFor(async () => expect(await getBalls(id, 1)).toHaveLength(2))
+    fireEvent.click(screen.getByRole('button', { name: '0' })) // Bob faces another dot
+    await waitFor(async () => expect(await getBalls(id, 1)).toHaveLength(3))
+
+    fireEvent.click(screen.getByText('Undo'))
+    await waitFor(async () => expect(await getBalls(id, 1)).toHaveLength(2))
+    // Bob was on strike for the remaining last ball, so he stays on strike.
+    await waitFor(() => expect(screen.getByText('*Bob')).toBeInTheDocument())
+  })
+
+  it('restores the swapped striker on reload', async () => {
+    const id = await createTestMatch()
+    await addBall({ matchId: id, innings: 1, batsmanIndex: 0, bowlerIndex: 0, runs: 0, isExtra: false, isWicket: false })
+    await addBall({ matchId: id, innings: 1, batsmanIndex: 1, bowlerIndex: 0, runs: 0, isExtra: false, isWicket: false })
+    renderScoring(id)
+    await waitFor(() => expect(screen.getByText('*Bob')).toBeInTheDocument())
+  })
+})
+
+describe('Scoring - next batsman after out-of-order picks', () => {
+  it('never offers a batsman who is already out as "next in order"', async () => {
+    const id = await createTestMatch()
+    renderScoring(id)
+    await waitFor(() => screen.getByRole('button', { name: 'W' }))
+
+    // Alice out → pick Dave (3) out of order.
+    await recordBowledWicket()
+    await waitFor(() => screen.getByText("Who's batting next?"))
+    fireEvent.click(screen.getByText('Dave'))
+    await waitFor(() => screen.getByText('*Dave'))
+
+    // Dave out → pick Charlie (2).
+    await recordBowledWicket()
+    await waitFor(() => screen.getByText("Who's batting next?"))
+    // Charlie (2) is the lowest batsman not yet out, so he is the default.
+    fireEvent.click(screen.getByText('Use Next in Order (Charlie)'))
+    await waitFor(() => screen.getByText('*Charlie'))
+
+    // Charlie out → the default must be Eve (4), not Dave (3) who is already out.
+    await recordBowledWicket()
+    await waitFor(() => screen.getByText("Who's batting next?"))
+    expect(screen.getByText('Use Next in Order (Eve)')).toBeInTheDocument()
+    fireEvent.click(screen.getByText('Use Next in Order (Eve)'))
+
+    await waitFor(async () => {
+      const balls = await getBalls(id, 1)
+      expect(balls[2].newBatsmanIndex).toBe(4)
+    })
+    await waitFor(() => expect(screen.getByText('*Eve')).toBeInTheDocument())
+  })
+})
+
+describe('Scoring - lineup edits keep runs with the right player', () => {
+  it('removing an unused player shifts recorded batting indices with the names', async () => {
+    const id = await createTestMatch()
+    renderScoring(id)
+    await waitFor(() => screen.getByRole('button', { name: 'W' }))
+
+    // Alice out → Dave (3) comes in and hits a four.
+    await recordBowledWicket()
+    await waitFor(() => screen.getByText("Who's batting next?"))
+    fireEvent.click(screen.getByText('Dave'))
+    await waitFor(() => screen.getByText('*Dave'))
+    fireEvent.click(screen.getByRole('button', { name: '4' }))
+    await waitFor(async () => expect(await getBalls(id, 1)).toHaveLength(2))
+
+    // Remove Charlie (2), who hasn't batted.
+    fireEvent.click(document.querySelector('.menu-dots'))
+    await waitFor(() => screen.getByText('Remove Player'))
+    fireEvent.click(screen.getByText('Remove Player'))
+    await waitFor(() => screen.getByText('Charlie'))
+    const charlieRow = screen.getByText('Charlie').closest('.remove-player-row')
+    fireEvent.click(within(charlieRow).getByText('Remove'))
+
+    await waitFor(async () => {
+      const m = await db.matches.get(id)
+      expect(m.teamA.players).toEqual(['Alice', 'Bob', 'Dave', 'Eve', 'Frank'])
+      const balls = await getBalls(id, 1)
+      // Dave moved from slot 3 to slot 2; his runs and entry follow him.
+      expect(balls[0].newBatsmanIndex).toBe(2)
+      expect(balls[1].batsmanIndex).toBe(2)
+      expect(balls[1].runs).toBe(4)
+    })
+
+    // Players who have batted show "Has batted" instead of a Remove button.
+    const daveRow = screen.getByText('Dave').closest('.remove-player-row')
+    expect(within(daveRow).queryByText('Remove')).toBeNull()
+    expect(within(daveRow).getByText('Has batted')).toBeInTheDocument()
+
+    // The live striker followed Dave to his new slot.
+    fireEvent.click(screen.getByText('Back'))
+    fireEvent.click(screen.getByRole('button', { name: '0' }))
+    await waitFor(async () => {
+      const balls = await getBalls(id, 1)
+      expect(balls).toHaveLength(3)
+      expect(balls[2].batsmanIndex).toBe(2)
+    })
+  })
+
+  it('a removed player of the bowling team does not touch the batting balls', async () => {
+    const id = await createTestMatch()
+    renderScoring(id)
+    await waitFor(() => screen.getByRole('button', { name: 'W' }))
+    fireEvent.click(screen.getByRole('button', { name: '1' }))
+    await waitFor(async () => expect(await getBalls(id, 1)).toHaveLength(1))
+
+    fireEvent.click(document.querySelector('.menu-dots'))
+    await waitFor(() => screen.getByText('Remove Player'))
+    fireEvent.click(screen.getByText('Remove Player'))
+    fireEvent.click(screen.getByText('Team B'))
+    await waitFor(() => screen.getByText('Leo'))
+    // Team B hasn't batted, so every player is removable.
+    expect(screen.getAllByText('Remove')).toHaveLength(6)
+    const georgeRow = screen.getAllByText('George').map(el => el.closest('.remove-player-row')).find(Boolean)
+    fireEvent.click(within(georgeRow).getByText('Remove'))
+
+    await waitFor(async () => {
+      const m = await db.matches.get(id)
+      expect(m.teamB.players).not.toContain('George')
+    })
+    const balls = await getBalls(id, 1)
+    expect(balls[0].batsmanIndex).toBe(0)
+  })
+})
+
+describe('Scoring - wicket off a wide or no-ball', () => {
+  it('records stumped off a wide as a wide wicket that is not a legal ball', async () => {
+    const id = await createTestMatch()
+    renderScoring(id)
+    await waitFor(() => screen.getByRole('button', { name: 'W' }))
+
+    fireEvent.click(screen.getByRole('button', { name: 'W' }))
+    await waitFor(() => screen.getByText('Stumped'))
+    fireEvent.click(screen.getByText('Stumped'))
+    await waitFor(() => screen.getByText('Delivery'))
+    // Stumped can be off a legal ball or a wide, never a no-ball.
+    expect(screen.getByRole('button', { name: 'Legal' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'No Ball' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Wide' }))
+    fireEvent.click(screen.getByText('Confirm'))
+
+    await waitFor(async () => {
+      const balls = await getBalls(id, 1)
+      expect(balls).toHaveLength(1)
+      expect(balls[0]).toMatchObject({ isWicket: true, dismissalType: 'stumped', isExtra: true, extraType: 'wide', runs: 0, extraRuns: 1 })
+    })
+  })
+
+  it('records a run out of the non-striker off a no-ball with the completed run', async () => {
+    const id = await createTestMatch()
+    renderScoring(id)
+    await waitFor(() => screen.getByRole('button', { name: 'W' }))
+
+    fireEvent.click(screen.getByRole('button', { name: 'W' }))
+    await waitFor(() => screen.getByText('Run Out'))
+    fireEvent.click(screen.getByText('Run Out'))
+    await waitFor(() => screen.getByText('Delivery'))
+    const sheet = screen.getByText('Delivery').closest('.bottom-sheet')
+    fireEvent.click(within(sheet).getByRole('button', { name: '1' }))
+    fireEvent.click(within(sheet).getByRole('button', { name: 'No Ball' }))
+    fireEvent.click(within(sheet).getByText('Bob'))
+    fireEvent.click(within(sheet).getByText('Confirm'))
+
+    await waitFor(async () => {
+      const balls = await getBalls(id, 1)
+      expect(balls).toHaveLength(1)
+      expect(balls[0]).toMatchObject({
+        isWicket: true, dismissalType: 'run out', isExtra: true, extraType: 'noBall',
+        runs: 1, tapRuns: 1, extraRuns: 1, outBatsmanIndex: 1,
+      })
+    })
+  })
+
+  it('does not offer a delivery choice for bowled', async () => {
+    const id = await createTestMatch()
+    renderScoring(id)
+    await waitFor(() => screen.getByRole('button', { name: 'W' }))
+    fireEvent.click(screen.getByRole('button', { name: 'W' }))
+    await waitFor(() => screen.getByText('Bowled'))
+    fireEvent.click(screen.getByText('Bowled'))
+    await waitFor(() => screen.getByText('Confirm'))
+    expect(screen.queryByText('Delivery')).toBeNull()
+    fireEvent.click(screen.getByText('Confirm'))
+    await waitFor(async () => {
+      const balls = await getBalls(id, 1)
+      expect(balls[0]).toMatchObject({ isWicket: true, isExtra: false })
+    })
+  })
+})
+
+describe('Scoring - reordering the lineup keeps runs with the right player', () => {
+  it('drag-reordering batting names remaps recorded balls and the live crease', async () => {
+    const id = await createTestMatch({ playersPerSide: 3, teamAPlayers: ['Alice', 'Bob', 'Charlie'] })
+    // Alice (0) hits a four, then a single puts Bob (1) on strike.
+    await addBall({ matchId: id, innings: 1, batsmanIndex: 0, bowlerIndex: 0, runs: 4, isExtra: false, isWicket: false })
+    await addBall({ matchId: id, innings: 1, batsmanIndex: 0, bowlerIndex: 0, runs: 1, isExtra: false, isWicket: false })
+    renderScoring(id)
+    await waitFor(() => screen.getByText('*Bob'))
+
+    fireEvent.click(document.querySelector('.menu-dots'))
+    await waitFor(() => screen.getByText('Edit Player Names'))
+    fireEvent.click(screen.getByText('Edit Player Names'))
+    await waitFor(() => screen.getByDisplayValue('Charlie'))
+
+    // Drag Charlie (row 2) to the top of team A's list → Charlie, Alice, Bob.
+    const list = document.querySelectorAll('.drag-list')[0]
+    list.querySelectorAll('[data-drag-row]').forEach((row, i) => {
+      row.getBoundingClientRect = () => ({ top: i * 40, bottom: i * 40 + 40, height: 40, left: 0, right: 100, width: 100, x: 0, y: i * 40 })
+    })
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const handle = list.querySelectorAll('.drag-handle')[2]
+      fireEvent.pointerDown(handle, { clientX: 5, clientY: 85, button: 0, pointerId: 1 })
+      act(() => { vi.advanceTimersByTime(300) })
+      fireEvent.pointerMove(list, { clientX: 5, clientY: 5, pointerId: 1 })
+      fireEvent.pointerUp(list, { clientX: 5, clientY: 5, pointerId: 1 })
+    } finally {
+      vi.useRealTimers()
+    }
+    await waitFor(() => {
+      const inputs = within(list).getAllByRole('textbox')
+      expect(inputs.map(i => i.value)).toEqual(['Charlie', 'Alice', 'Bob'])
+    })
+
+    fireEvent.click(screen.getByText('Save Names'))
+
+    await waitFor(async () => {
+      const m = await db.matches.get(id)
+      expect(m.teamA.players).toEqual(['Charlie', 'Alice', 'Bob'])
+      const balls = await getBalls(id, 1)
+      // Alice moved from slot 0 to slot 1 — her balls follow her.
+      expect(balls.map(b => b.batsmanIndex)).toEqual([1, 1])
+    })
+    // Bob is still the striker (now slot 2).
+    await waitFor(() => expect(screen.getByText('*Bob')).toBeInTheDocument())
   })
 })

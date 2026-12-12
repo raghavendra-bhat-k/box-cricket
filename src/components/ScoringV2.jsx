@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react'
 import { getMatch, updateMatch, getBalls, addBall, removeLastBall, updateBall, deleteBall, appendAudit } from '../db'
-import { calculateScore, getCurrentOver, ballDisplay, formatOvers, restoreStateFromBalls, nextAvailableBatsman } from '../utils/scoring'
+import { calculateScore, getCurrentOver, ballDisplay, formatOvers, restoreStateFromBalls, nextAvailableBatsman, wicketDeliveryOptions, buildWicketBall } from '../utils/scoring'
 import { isFeatureEnabled } from '../settings'
 import { needsBowlerAtBoundary, currentInPlayStep } from '../utils/matchFlow'
 import MiniScorebar from './MiniScorebar'
@@ -36,6 +36,7 @@ export default function ScoringV2({ matchId, settings = {}, onBack, onViewScorec
   const [wicketDismissalType, setWicketDismissalType] = useState(null)
   const [wicketRuns, setWicketRuns] = useState(0)
   const [wicketOutBatsman, setWicketOutBatsman] = useState(null)
+  const [wicketDelivery, setWicketDelivery] = useState('legal') // 'legal' | 'wide' | 'noBall'
   const [extraType, setExtraType] = useState(null)
   const [extraRuns, setExtraRuns] = useState(1)
   const [noBallBatsmanRuns, setNoBallBatsmanRuns] = useState(0)
@@ -350,12 +351,13 @@ export default function ScoringV2({ matchId, settings = {}, onBack, onViewScorec
   function selectWicketType(type) {
     setWicketDismissalType(type)
     setWicketRuns(0)
+    setWicketDelivery('legal')
     setWicketOutBatsman(type === 'run out' ? striker : null)
   }
 
   async function confirmWicket() {
     const res = await recordBall({
-      runs: wicketRuns,
+      ...buildWicketBall({ dismissalType: wicketDismissalType, delivery: wicketDelivery, runs: wicketRuns }),
       isWicket: true,
       dismissalType: wicketDismissalType,
       outBatsmanIndex: wicketDismissalType === 'run out' ? wicketOutBatsman : striker,
@@ -367,12 +369,17 @@ export default function ScoringV2({ matchId, settings = {}, onBack, onViewScorec
     }
   }
 
+  function deliveryLabel(d) {
+    return d === 'legal' ? 'Legal' : d === 'wide' ? 'Wide' : 'No Ball'
+  }
+
   function closeWicketEntry() {
     setSheet(null)
     setWicketFlow(false)
     setWicketDismissalType(null)
     setWicketRuns(0)
     setWicketOutBatsman(null)
+    setWicketDelivery('legal')
   }
 
   // Guided new-batsman selection: override the default incoming batsman by index
@@ -568,6 +575,16 @@ export default function ScoringV2({ matchId, settings = {}, onBack, onViewScorec
           <>
             <p className="flow-label">{wicketDismissalType.replace(/\b\w/g, c => c.toUpperCase())} — runs scored</p>
             <RunOptions value={wicketRuns} onChange={setWicketRuns} />
+            {wicketDeliveryOptions(wicketDismissalType).length > 1 && (
+              <>
+                <p className="flow-label">Delivery</p>
+                <div className="flow-options">
+                  {wicketDeliveryOptions(wicketDismissalType).map(d => (
+                    <button key={d} className={`flow-option${wicketDelivery === d ? ' selected' : ''}`} onClick={() => setWicketDelivery(d)}>{deliveryLabel(d)}</button>
+                  ))}
+                </div>
+              </>
+            )}
             {wicketDismissalType === 'run out' && (
               <>
                 <p className="flow-label">Who is out?</p>
@@ -710,6 +727,16 @@ export default function ScoringV2({ matchId, settings = {}, onBack, onViewScorec
                   {wicketDismissalType.replace(/\b\w/g, c => c.toUpperCase())} — Runs scored:
                 </p>
                 <RunOptions value={wicketRuns} onChange={setWicketRuns} />
+                {wicketDeliveryOptions(wicketDismissalType).length > 1 && (
+                  <>
+                    <p style={{ margin: '10px 0 8px', fontWeight: 600, color: '#666', fontSize: 14 }}>Delivery</p>
+                    <div className="sheet-options">
+                      {wicketDeliveryOptions(wicketDismissalType).map(d => (
+                        <button key={d} className={`sheet-option${wicketDelivery === d ? ' selected' : ''}`} onClick={() => setWicketDelivery(d)}>{deliveryLabel(d)}</button>
+                      ))}
+                    </div>
+                  </>
+                )}
                 {wicketDismissalType === 'run out' && (
                   <>
                     <p style={{ margin: '10px 0 8px', fontWeight: 600, color: '#666', fontSize: 14 }}>Who is out?</p>

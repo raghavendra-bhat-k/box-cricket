@@ -7,6 +7,8 @@ import {
   getCurrentOver,
   ballDisplay,
   restoreStateFromBalls,
+  wicketDeliveryOptions,
+  buildWicketBall,
 } from './scoring'
 
 // Helper to create a ball object
@@ -537,8 +539,9 @@ describe('restoreStateFromBalls', () => {
   it('handles two complete overs correctly', () => {
     // Over 1 bowled by bowler 0, Over 2 by bowler 1 (as real ball data would record).
     const balls = [
-      ...Array.from({ length: 6 }, () => makeBall({ runs: 0, bowlerIndex: 0 })),
-      ...Array.from({ length: 6 }, () => makeBall({ runs: 0, bowlerIndex: 1 })),
+      // Recorded striker: batsman 0 faces over 1, batsman 1 faces over 2 (end-of-over swap).
+      ...Array.from({ length: 6 }, () => makeBall({ runs: 0, bowlerIndex: 0, batsmanIndex: 0 })),
+      ...Array.from({ length: 6 }, () => makeBall({ runs: 0, bowlerIndex: 1, batsmanIndex: 1 })),
     ]
     const state = restoreStateFromBalls(balls)
     expect(state.bowlerIdx).toBe(2) // default next bowler after 2 completed overs
@@ -672,12 +675,12 @@ describe('restoreStateFromBalls — run mapping (tapRuns)', () => {
   it('sequential: run-mapped innings correctly tracks strike across over', () => {
     // dot, 1(→2 tapRuns=1 rotates), dot, 2(→4 tapRuns=2 no rotate), dot, dot = end over rotates
     const balls = [
-      makeBall({ runs: 0, tapRuns: 0 }),
-      makeBall({ runs: 2, tapRuns: 1 }), // rotate: s=1,ns=0
-      makeBall({ runs: 0, tapRuns: 0 }),
-      makeBall({ runs: 4, tapRuns: 2 }), // no rotate
-      makeBall({ runs: 0, tapRuns: 0 }),
-      makeBall({ runs: 0, tapRuns: 0 }), // end of over: rotate → s=0,ns=1
+      makeBall({ runs: 0, tapRuns: 0, batsmanIndex: 0 }),
+      makeBall({ runs: 2, tapRuns: 1, batsmanIndex: 0 }), // rotate: s=1,ns=0
+      makeBall({ runs: 0, tapRuns: 0, batsmanIndex: 1 }),
+      makeBall({ runs: 4, tapRuns: 2, batsmanIndex: 1 }), // no rotate
+      makeBall({ runs: 0, tapRuns: 0, batsmanIndex: 1 }),
+      makeBall({ runs: 0, tapRuns: 0, batsmanIndex: 1 }), // end of over: rotate → s=0,ns=1
     ]
     const state = restoreStateFromBalls(balls)
     expect(state.striker).toBe(0)
@@ -814,5 +817,137 @@ describe('restoreStateFromBalls — batsman scoring scenarios', () => {
     const balls = [makeBall({ runs: 0, isExtra: true, extraType: 'noBall', extraRuns: 5 })]
     const state = restoreStateFromBalls(balls)
     expect(state.striker).toBe(0)
+  })
+})
+
+// ─── Manual swap striker is honored on replay (undo / reload) ───
+
+describe('restoreStateFromBalls — manual swap striker', () => {
+  it('follows a manual swap recorded between two dot balls', () => {
+    // Ball 1: Alice (0) faces a dot. Scorer taps "Swap Striker". Ball 2: Bob (1) faces.
+    const balls = [
+      makeBall({ runs: 0, batsmanIndex: 0 }),
+      makeBall({ runs: 0, batsmanIndex: 1 }),
+    ]
+    const state = restoreStateFromBalls(balls)
+    expect(state.striker).toBe(1)
+    expect(state.nonStriker).toBe(0)
+  })
+
+  it('applies run parity after re-syncing to a manual swap', () => {
+    // After the manual swap Bob (1) takes a single, so Alice (0) is back on strike.
+    const balls = [
+      makeBall({ runs: 0, batsmanIndex: 0 }),
+      makeBall({ runs: 1, batsmanIndex: 1 }),
+    ]
+    const state = restoreStateFromBalls(balls)
+    expect(state.striker).toBe(0)
+    expect(state.nonStriker).toBe(1)
+  })
+
+  it('keeps the incoming batsman after a wicket when the survivor was swapped on strike', () => {
+    // Alice out (Charlie 2 in at striker end). Scorer swaps so Bob (1) faces next.
+    const balls = [
+      makeBall({ runs: 0, batsmanIndex: 0, isWicket: true, dismissalType: 'bowled', newBatsmanIndex: 2 }),
+      makeBall({ runs: 0, batsmanIndex: 1 }),
+    ]
+    const state = restoreStateFromBalls(balls)
+    expect(state.striker).toBe(1)
+    expect(state.nonStriker).toBe(2)
+  })
+})
+
+// ─── Wickets off a wide / no-ball ────────────────────────────────
+
+describe('wicketDeliveryOptions', () => {
+  it('only allows deliveries the dismissal can legally happen on', () => {
+    expect(wicketDeliveryOptions('bowled')).toEqual(['legal'])
+    expect(wicketDeliveryOptions('caught')).toEqual(['legal'])
+    expect(wicketDeliveryOptions('lbw')).toEqual(['legal'])
+    expect(wicketDeliveryOptions('stumped')).toEqual(['legal', 'wide'])
+    expect(wicketDeliveryOptions('hit wicket')).toEqual(['legal', 'wide'])
+    expect(wicketDeliveryOptions('run out')).toEqual(['legal', 'wide', 'noBall'])
+  })
+
+  it('defaults to legal for unknown types', () => {
+    expect(wicketDeliveryOptions(null)).toEqual(['legal'])
+    expect(wicketDeliveryOptions('timed out')).toEqual(['legal'])
+  })
+})
+
+describe('buildWicketBall', () => {
+  it('legal delivery keeps the runs with the batsman', () => {
+    expect(buildWicketBall({ dismissalType: 'run out', delivery: 'legal', runs: 2 }))
+      .toEqual({ runs: 2, isExtra: false, extraType: null, extraRuns: 0 })
+  })
+
+  it('wide delivery records 1 penalty + completed runs as wides', () => {
+    expect(buildWicketBall({ dismissalType: 'stumped', delivery: 'wide' }))
+      .toEqual({ runs: 0, isExtra: true, extraType: 'wide', extraRuns: 1 })
+    expect(buildWicketBall({ dismissalType: 'run out', delivery: 'wide', runs: 1 }))
+      .toEqual({ runs: 0, isExtra: true, extraType: 'wide', extraRuns: 2 })
+  })
+
+  it('no-ball delivery records 1 penalty and the batsman runs', () => {
+    expect(buildWicketBall({ dismissalType: 'run out', delivery: 'noBall', runs: 1 }))
+      .toEqual({ runs: 1, swapRuns: 1, isExtra: true, extraType: 'noBall', extraRuns: 1 })
+  })
+
+  it('falls back to a legal ball when the delivery is not allowed for the dismissal', () => {
+    expect(buildWicketBall({ dismissalType: 'bowled', delivery: 'noBall' }))
+      .toEqual({ runs: 0, isExtra: false, extraType: null, extraRuns: 0 })
+    expect(buildWicketBall({ dismissalType: 'stumped', delivery: 'noBall' }).isExtra).toBe(false)
+  })
+
+  it('defaults to a legal delivery with no runs', () => {
+    expect(buildWicketBall({ dismissalType: 'caught' }))
+      .toEqual({ runs: 0, isExtra: false, extraType: null, extraRuns: 0 })
+  })
+})
+
+describe('calculateScore — wickets off extras', () => {
+  it('stumped off a wide: 1 wide, a wicket to the bowler, no legal ball, no ball faced', () => {
+    const ball = makeBall({ ...buildWicketBall({ dismissalType: 'stumped', delivery: 'wide' }), isWicket: true, dismissalType: 'stumped' })
+    const s = calculateScore([ball])
+    expect(s.runs).toBe(1)
+    expect(s.wickets).toBe(1)
+    expect(s.legalBalls).toBe(0)
+    expect(s.extras.wides).toBe(1)
+    expect(s.batsmen[0].balls).toBe(0)
+    expect(s.batsmen[0].howOut).toBe('stumped')
+    expect(s.bowlers[0].wickets).toBe(1)
+    expect(s.bowlers[0].balls).toBe(0)
+  })
+
+  it('run out off a no-ball after 1 run: 2 runs, batsman credited 1, no bowler wicket', () => {
+    const { swapRuns, ...fields } = buildWicketBall({ dismissalType: 'run out', delivery: 'noBall', runs: 1 })
+    const ball = makeBall({ ...fields, tapRuns: swapRuns, isWicket: true, dismissalType: 'run out', outBatsmanIndex: 1 })
+    const s = calculateScore([ball])
+    expect(s.runs).toBe(2)
+    expect(s.legalBalls).toBe(0)
+    expect(s.extras.noBalls).toBe(1)
+    expect(s.batsmen[0].runs).toBe(1)
+    expect(s.batsmen[1].howOut).toBe('run out')
+    expect(s.bowlers[0].wickets).toBe(0)
+  })
+
+  it('a wicket off a wide does not complete the over', () => {
+    const dots = Array.from({ length: 5 }, () => makeBall({ runs: 0 }))
+    const stumpedWide = makeBall({ ...buildWicketBall({ dismissalType: 'stumped', delivery: 'wide' }), isWicket: true, dismissalType: 'stumped' })
+    const s = calculateScore([...dots, stumpedWide])
+    expect(s.legalBalls).toBe(5)
+    expect(s.overs).toBe(0)
+  })
+})
+
+describe('ballDisplay — wickets off extras', () => {
+  it('shows the extra and the wicket', () => {
+    expect(ballDisplay({ isWicket: true, isExtra: true, extraType: 'wide', runs: 0, extraRuns: 1 })).toBe('Wd1+W')
+    expect(ballDisplay({ isWicket: true, isExtra: true, extraType: 'noBall', runs: 1, extraRuns: 1 })).toBe('Nb2+W')
+  })
+
+  it('keeps the plain wicket display for legal deliveries', () => {
+    expect(ballDisplay({ isWicket: true, isExtra: false, runs: 0 })).toBe('W')
+    expect(ballDisplay({ isWicket: true, isExtra: false, runs: 1 })).toBe('W1')
   })
 })
