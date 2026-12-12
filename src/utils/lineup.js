@@ -1,3 +1,5 @@
+import { restoreStateFromBalls, calculateScore } from './scoring'
+
 // Balls reference batsmen by their position in the batting team's `players` list,
 // so editing that list mid-match (removing or reordering players) must remap the
 // indices stored on already-recorded balls. Otherwise every recorded run silently
@@ -46,4 +48,50 @@ export function battingIndicesUsed(balls) {
     }
   }
   return used
+}
+
+// --- Editing a recorded ball into (or out of) a wicket ---
+
+function splitAt(balls, ballId) {
+  const i = balls.findIndex(b => b.id === ballId)
+  return { before: balls.slice(0, i), ball: balls[i], after: balls.slice(i + 1) }
+}
+
+// Who was at the crease for a given ball. The ball's recorded batsmanIndex is the
+// striker; the non-striker comes from replaying the balls before it from the openers.
+export function creaseAtBall(balls, ballId, initial = {}) {
+  const { before, ball } = splitAt(balls, ballId)
+  const pos = restoreStateFromBalls(before, initial)
+  const bi = ball?.batsmanIndex
+  if (bi == null || bi === pos.striker) return { striker: pos.striker, nonStriker: pos.nonStriker }
+  if (bi === pos.nonStriker) return { striker: bi, nonStriker: pos.striker }
+  return { striker: bi, nonStriker: pos.nonStriker }
+}
+
+// Batsmen who could come in after `outIdx` is dismissed on this ball: not already out,
+// not at the crease, and not someone who only comes in later in the innings.
+export function incomingBatsmanOptions(balls, ballId, outIdx, teamSize, initial = {}) {
+  const { before, after } = splitAt(balls, ballId)
+  const crease = creaseAtBall(balls, ballId, initial)
+  const out = new Set(
+    Object.entries(calculateScore(before).batsmen)
+      .filter(([, b]) => b.howOut && b.howOut !== 'not out')
+      .map(([i]) => Number(i))
+  )
+  out.add(outIdx)
+  const later = battingIndicesUsed(after)
+  later.delete(outIdx)
+  const candidates = []
+  for (let i = 0; i < teamSize; i++) {
+    if (!out.has(i) && i !== crease.striker && i !== crease.nonStriker && !later.has(i)) candidates.push(i)
+  }
+  return { crease, candidates, defaultIndex: candidates[0] ?? null }
+}
+
+// Updates for the balls after `ballId` so a batsman index `from` reads as `to`
+// (e.g. the batsman dismissed by an edit can't have faced the later balls).
+export function replaceInLaterBalls(balls, ballId, from, to) {
+  if (from == null || to == null || from === to) return []
+  const { after } = splitAt(balls, ballId)
+  return remapBattingIndices(after, i => (i === from ? to : i))
 }

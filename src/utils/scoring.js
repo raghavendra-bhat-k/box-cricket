@@ -214,8 +214,10 @@ export function nextAvailableBatsman(s, ns, outSet) {
 // The recorded batsmanIndex on each ball is the ground truth for who was on strike,
 // so we re-sync to it every ball. This keeps the reconstruction correct even when
 // batsmen came in out of order via the "Who's next?" picker.
-export function restoreStateFromBalls(ballHistory) {
-  let s = 0, ns = 1, bowler = 0
+// `initial` is the innings' opening line-up ({ striker, nonStriker, bowlerIdx }); it
+// defaults to batsmen 0 and 1 and bowler 0 for matches that never chose openers.
+export function restoreStateFromBalls(ballHistory, initial = {}) {
+  let s = initial.striker ?? 0, ns = initial.nonStriker ?? 1, bowler = initial.bowlerIdx ?? 0
   let legalBalls = 0
   const outSet = new Set()
 

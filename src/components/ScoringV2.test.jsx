@@ -676,3 +676,16 @@ describe('ScoringV2 - manual swap survives undo', () => {
     await waitFor(() => expect(screen.getByText('*Bob')).toBeInTheDocument())
   })
 })
+
+describe('ScoringV2 - chosen openers survive replay', () => {
+  it('keeps the chosen non-striker after balls are bowled and on reload', async () => {
+    const id = await createV2Match({ totalOvers: 5 })
+    await db.matches.update(id, { openingSetup: { striker: 2, nonStriker: 0, bowlerIndex: 1 } })
+    await addBall({ matchId: id, innings: 1, batsmanIndex: 2, bowlerIndex: 1, bowlerName: 'Helen', runs: 0, isExtra: false, isWicket: false })
+    renderV2(id)
+    // Previously the replay started from batsmen 0/1, so Bob became the non-striker.
+    await waitFor(() => expect(screen.getByText('*Charlie')).toBeInTheDocument())
+    const names = [...document.querySelectorAll('.name')].slice(0, 2).map(e => e.textContent)
+    expect(names).toEqual(['*Charlie', 'Alice'])
+  })
+})
