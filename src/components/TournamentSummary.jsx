@@ -29,6 +29,8 @@ function formatDay(dayKey) {
 const fmtPts = n => (n > 0 ? `+${n}` : `${n}`)
 
 // Impact items grouped into the columns of the impact table.
+const CONTENDER_LIMIT = 10
+
 const IMPACT_COLUMNS = {
   bat: ['runs', 'battingPar'],
   bowl: ['wickets', 'bowlingPar'],
@@ -71,6 +73,7 @@ export default function TournamentSummary({ group, onBack }) {
   const [bowlingSort, setBowlingSort] = useState('rank')
   const [expanded, setExpanded] = useState(null)
   const [showFormula, setShowFormula] = useState(false)
+  const [showAll, setShowAll] = useState(false)
 
   useEffect(() => {
     let cancelled = false
@@ -95,8 +98,22 @@ export default function TournamentSummary({ group, onBack }) {
   if (!summary) return <div className="container">Loading...</div>
 
   const toggle = key => setExpanded(prev => (prev === key ? null : key))
-  const batting = BATTING_SORTS[battingSort](summary.batting)
-  const bowling = BOWLING_SORTS[bowlingSort](summary.bowling)
+  // Each tab lists the top contenders; the rest are one tap away.
+  const limit = list => (showAll ? list : list.slice(0, CONTENDER_LIMIT))
+  const batting = limit(BATTING_SORTS[battingSort](summary.batting))
+  const bowling = limit(BOWLING_SORTS[bowlingSort](summary.bowling))
+  const impact = limit(summary.impact)
+  const tabTotal = { batting: summary.batting.length, bowling: summary.bowling.length, impact: summary.impact.length }[tab]
+
+  function contendersHeading(noun) {
+    const shown = Math.min(tabTotal, showAll ? tabTotal : CONTENDER_LIMIT)
+    return (
+      <h3 className="contenders-heading">
+        {showAll || tabTotal <= CONTENDER_LIMIT ? `All ${tabTotal} ${noun}` : `Top ${shown} contenders`}
+        {tabTotal > CONTENDER_LIMIT && <small> of {tabTotal} {noun}</small>}
+      </h3>
+    )
+  }
   const hasData = summary.batting.length > 0 || summary.bowling.length > 0
 
   function share() {
@@ -181,7 +198,7 @@ export default function TournamentSummary({ group, onBack }) {
 
           <div className="summary-tabs" role="tablist">
             {[['batting', 'Batting'], ['bowling', 'Bowling'], ['impact', 'Impact']].map(([key, label]) => (
-              <button key={key} role="tab" aria-selected={tab === key} className={tab === key ? 'selected' : ''} onClick={() => { setTab(key); setExpanded(null) }}>
+              <button key={key} role="tab" aria-selected={tab === key} className={tab === key ? 'selected' : ''} onClick={() => { setTab(key); setExpanded(null); setShowAll(false) }}>
                 {label}
               </button>
             ))}
@@ -189,6 +206,7 @@ export default function TournamentSummary({ group, onBack }) {
 
           {tab === 'batting' && (
             <div className="summary-table-wrap">
+              {contendersHeading('batsmen')}
               <p className="summary-hint">Ranked by runs, then strike rate, then fewer dismissals. Tap a header to sort, tap a player for match-by-match scores.</p>
               <table className="scorecard-table summary-table">
                 <thead>
@@ -234,11 +252,17 @@ export default function TournamentSummary({ group, onBack }) {
                   })}
                 </tbody>
               </table>
+              {tabTotal > CONTENDER_LIMIT && (
+                <button className="btn btn-secondary summary-showall" onClick={() => { setShowAll(v => !v); setExpanded(null) }}>
+                  {showAll ? `Show top ${CONTENDER_LIMIT} only` : `Show all ${tabTotal}`}
+                </button>
+              )}
             </div>
           )}
 
           {tab === 'bowling' && (
             <div className="summary-table-wrap">
+              {contendersHeading('bowlers')}
               <p className="summary-hint">Ranked by wickets, then economy, then fewer runs conceded. Tap a header to sort, tap a player for match-by-match figures.</p>
               <table className="scorecard-table summary-table">
                 <thead>
@@ -280,17 +304,25 @@ export default function TournamentSummary({ group, onBack }) {
                   })}
                 </tbody>
               </table>
+              {tabTotal > CONTENDER_LIMIT && (
+                <button className="btn btn-secondary summary-showall" onClick={() => { setShowAll(v => !v); setExpanded(null) }}>
+                  {showAll ? `Show top ${CONTENDER_LIMIT} only` : `Show all ${tabTotal}`}
+                </button>
+              )}
             </div>
           )}
 
           {tab === 'impact' && (
             <div className="summary-table-wrap">
-              <p className="summary-hint">Tap a player to see where every point came from.</p>
+              {contendersHeading('players')}
+              <p className="summary-hint">Batting and bowling figures alongside the points they earned. Tap a player to see where every point came from.</p>
               <table className="scorecard-table summary-table">
                 <thead>
                   <tr>
                     <th>#</th>
                     <th>Player</th>
+                    <th title="Runs (balls) and strike rate">Batting</th>
+                    <th title="Wickets/runs (overs) and economy">Bowling</th>
                     <th title="Runs + scoring rate vs par">Bat</th>
                     <th title="Wickets + runs saved vs par">Bowl</th>
                     <th title="Pressure runs, key wickets, finishing">Clutch</th>
@@ -299,12 +331,14 @@ export default function TournamentSummary({ group, onBack }) {
                   </tr>
                 </thead>
                 <tbody>
-                  {summary.impact.map((p, i) => {
+                  {impact.map((p, i) => {
                     const key = `imp:${p.key}`
                     return [
                       <tr key={key} className="summary-row" onClick={() => toggle(key)} aria-expanded={expanded === key}>
                         <td>{i + 1}</td>
                         <td>{p.name}</td>
+                        <td>{p.batting.innings > 0 ? `${p.batting.runs} (${p.batting.balls}) · SR ${fmtSR(p.batting.runs, p.batting.balls)}` : '-'}</td>
+                        <td>{p.bowling.balls > 0 ? `${p.bowling.wickets}/${p.bowling.runs} (${formatOvers(p.bowling.balls)}) · Econ ${fmtEcon(p.bowling.runs, p.bowling.balls)}` : '-'}</td>
                         <td>{sumItems(p, IMPACT_COLUMNS.bat)}</td>
                         <td>{sumItems(p, IMPACT_COLUMNS.bowl)}</td>
                         <td>{sumItems(p, IMPACT_COLUMNS.situation)}</td>
@@ -313,7 +347,7 @@ export default function TournamentSummary({ group, onBack }) {
                       </tr>,
                       expanded === key && (
                         <tr key={`${key}:detail`} className="summary-detail">
-                          <td colSpan={7}>
+                          <td colSpan={9}>
                             <ul className="breakdown-list">
                               {p.impact.items.map(item => (
                                 <li key={item.id}>
@@ -330,6 +364,11 @@ export default function TournamentSummary({ group, onBack }) {
                   })}
                 </tbody>
               </table>
+              {tabTotal > CONTENDER_LIMIT && (
+                <button className="btn btn-secondary summary-showall" onClick={() => { setShowAll(v => !v); setExpanded(null) }}>
+                  {showAll ? `Show top ${CONTENDER_LIMIT} only` : `Show all ${tabTotal}`}
+                </button>
+              )}
 
               <button className="btn btn-secondary summary-formula-btn" onClick={() => setShowFormula(v => !v)} aria-expanded={showFormula}>
                 {showFormula ? 'Hide' : 'How is impact calculated?'}

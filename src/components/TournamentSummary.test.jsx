@@ -204,3 +204,64 @@ describe('TournamentSummary - share', () => {
     await waitFor(() => expect(window.alert).toHaveBeenCalledWith('Summary copied to clipboard!'))
   })
 })
+
+describe('TournamentSummary - top 10 contenders', () => {
+  // 12 batsmen (6 per side), each scoring a different number of runs.
+  async function seedTwelve() {
+    const a = ['A1', 'A2', 'A3', 'A4', 'A5', 'A6']
+    const b = ['B1', 'B2', 'B3', 'B4', 'B5', 'B6']
+    const id = await createMatch({ teamA: 'Reds', teamB: 'Blues', totalOvers: 5, playersPerSide: 6, teamAPlayers: a, teamBPlayers: b, tournamentName: 'Big Cup' })
+    for (let i = 0; i < 6; i++) {
+      await addBall({ matchId: id, innings: 1, batsmanIndex: i, bowlerIndex: 0, bowlerName: b[i % 2], runs: i + 1, isExtra: false, isWicket: false })
+    }
+    for (let i = 0; i < 6; i++) {
+      await addBall({ matchId: id, innings: 2, batsmanIndex: i, bowlerIndex: 0, bowlerName: a[i % 2], runs: i === 5 ? 0 : 1, isExtra: false, isWicket: false })
+    }
+    await updateMatch(id, { status: 'live', currentInnings: 2 })
+  }
+  const rows = () => screen.getAllByRole('row').filter(r => r.classList.contains('summary-row'))
+
+  it('lists the top 10 batsmen and can show everyone', async () => {
+    await seedTwelve()
+    renderSummary({ type: 'tournament', value: 'Big Cup', title: 'Big Cup' })
+    await waitFor(() => screen.getByText('Top 10 contenders'))
+    expect(screen.getByText('of 12 batsmen')).toBeInTheDocument()
+    expect(rows()).toHaveLength(10)
+    expect(rows()[0].cells[1].textContent).toBe('A6')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show all 12' }))
+    expect(rows()).toHaveLength(12)
+    expect(screen.getByText('All 12 batsmen')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show top 10 only' }))
+    expect(rows()).toHaveLength(10)
+  })
+
+  it('lists the top 10 impact players with their batting and bowling figures', async () => {
+    await seedTwelve()
+    renderSummary({ type: 'tournament', value: 'Big Cup', title: 'Big Cup' })
+    await waitFor(() => screen.getByRole('tab', { name: 'Impact' }))
+    fireEvent.click(screen.getByRole('tab', { name: 'Impact' }))
+
+    expect(screen.getByText('Top 10 contenders')).toBeInTheDocument()
+    expect(rows()).toHaveLength(10)
+    const a1 = rows().find(r => r.cells[1].textContent === 'A1')
+    expect(a1.cells[2].textContent).toBe('1 (1) · SR 100.0')          // batting
+    expect(a1.cells[3].textContent).toBe('0/3 (0.3) · Econ 6.00')     // bowled 3 balls for 3 runs
+    const b6 = rows().find(r => r.cells[1].textContent === 'B6')
+    if (b6) expect(b6.cells[3].textContent).toBe('-')                 // never bowled
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show all 12' }))
+    expect(rows()).toHaveLength(12)
+    // Switching tabs goes back to the top 10.
+    fireEvent.click(screen.getByRole('tab', { name: 'Batting' }))
+    expect(rows()).toHaveLength(10)
+  })
+
+  it('shows "All N" without a Show all button when there are 10 or fewer', async () => {
+    await seedCup()
+    renderSummary()
+    await waitFor(() => screen.getByText('All 4 batsmen'))
+    expect(screen.queryByRole('button', { name: /Show all/ })).toBeNull()
+  })
+})
