@@ -5,6 +5,40 @@ const BOWLER_CREDITED_DISMISSALS = new Set([
   'bowled', 'caught', 'lbw', 'stumped', 'hit wicket',
 ])
 
+// Deliveries a dismissal can legally happen on (Laws of Cricket). Bowled, caught and
+// LBW need a fair delivery; stumped and hit wicket can also happen off a wide; a run
+// out can happen off a wide or a no-ball.
+export const WICKET_DELIVERIES = {
+  'bowled': ['legal'],
+  'caught': ['legal'],
+  'lbw': ['legal'],
+  'stumped': ['legal', 'wide'],
+  'hit wicket': ['legal', 'wide'],
+  'run out': ['legal', 'wide', 'noBall'],
+}
+
+export function wicketDeliveryOptions(dismissalType) {
+  return WICKET_DELIVERIES[dismissalType] || ['legal']
+}
+
+// Builds the run/extra fields of a wicket ball for the chosen delivery, following the
+// same shapes as ordinary extras so calculateScore/restoreStateFromBalls need no
+// special cases:
+//  - legal:  the completed runs go to the batsman (existing behavior)
+//  - wide:   1 penalty + completed runs, all as wide extras (not a legal ball)
+//  - noBall: 1 penalty extra + completed runs to the batsman (not a legal ball)
+// An unsupported delivery for the dismissal type falls back to a legal ball.
+export function buildWicketBall({ dismissalType, delivery = 'legal', runs = 0 }) {
+  const d = wicketDeliveryOptions(dismissalType).includes(delivery) ? delivery : 'legal'
+  if (d === 'wide') {
+    return { runs: 0, isExtra: true, extraType: 'wide', extraRuns: 1 + runs }
+  }
+  if (d === 'noBall') {
+    return { runs, swapRuns: runs, isExtra: true, extraType: 'noBall', extraRuns: 1 }
+  }
+  return { runs, isExtra: false, extraType: null, extraRuns: 0 }
+}
+
 export function calculateScore(balls) {
   let runs = 0;
   let wickets = 0;
@@ -152,11 +186,15 @@ export function getCurrentOver(balls) {
 }
 
 export function ballDisplay(ball) {
-  if (ball.isWicket) return ball.runs > 0 ? `W${ball.runs}` : 'W';
+  const prefix = ball.extraType === 'wide' ? 'Wd' :
+                 ball.extraType === 'noBall' ? 'Nb' :
+                 ball.extraType === 'bye' ? 'B' : 'Lb';
+  if (ball.isWicket) {
+    // Wicket off a wide/no-ball (stumped/run out) shows the extra too, e.g. "Wd1+W".
+    if (ball.isExtra) return `${prefix}${ball.runs + (ball.extraRuns || 0)}+W`;
+    return ball.runs > 0 ? `W${ball.runs}` : 'W';
+  }
   if (ball.isExtra) {
-    const prefix = ball.extraType === 'wide' ? 'Wd' :
-                   ball.extraType === 'noBall' ? 'Nb' :
-                   ball.extraType === 'bye' ? 'B' : 'Lb';
     return `${prefix}${ball.runs + (ball.extraRuns || 0)}`;
   }
   if (ball.runs === 0) return '.';
@@ -185,9 +223,16 @@ export function restoreStateFromBalls(ballHistory) {
     // Re-sync to ground truth when the recorded striker is a batsman we don't have
     // at the crease — this happens when someone came in out of order via the
     // "Who's next?" picker on older data that didn't persist newBatsmanIndex.
+    // It also catches a manual "swap striker" between deliveries: the recorded striker
+    // is the current non-striker, so the ends are swapped to match. Without this, any
+    // undo/reload after a manual swap would silently put the wrong batsman on strike.
     const bi = ball.batsmanIndex
-    if (bi != null && bi !== s && bi !== ns) {
-      s = bi
+    if (bi != null && bi !== s) {
+      if (bi === ns) {
+        ;[s, ns] = [ns, s]
+      } else {
+        s = bi
+      }
     }
 
     // The recorded bowlerIndex is the ground truth for who bowled this delivery, so

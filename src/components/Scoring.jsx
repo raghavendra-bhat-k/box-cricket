@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import { getMatch, updateMatch, getBalls, addBall, removeLastBall, updateBall } from '../db'
-import { calculateScore, getCurrentOver, ballDisplay, formatOvers, restoreStateFromBalls } from '../utils/scoring'
+import { calculateScore, getCurrentOver, ballDisplay, formatOvers, restoreStateFromBalls, nextAvailableBatsman, wicketDeliveryOptions, buildWicketBall } from '../utils/scoring'
+import { remapBattingIndices, reorderIndexMap, isIdentityOrder, removalIndexMap, battingIndicesUsed } from '../utils/lineup'
 import MiniScorebar from './MiniScorebar'
 import BallLog from './BallLog'
 import Icon from './Icon'
@@ -28,6 +29,7 @@ export default function Scoring({ matchId, onBack, onViewScorecard, onShareSync 
   const [wicketDismissalType, setWicketDismissalType] = useState(null)
   const [wicketRuns, setWicketRuns] = useState(0)
   const [wicketOutBatsman, setWicketOutBatsman] = useState(null) // which batsman is out (run-outs)
+  const [wicketDelivery, setWicketDelivery] = useState('legal') // 'legal' | 'wide' | 'noBall'
   const [customWicketInput, setCustomWicketInput] = useState(false)
   const [showInningsBreak, setShowInningsBreak] = useState(false)
   const [inningsEndReason, setInningsEndReason] = useState(null)
@@ -174,8 +176,21 @@ export default function Scoring({ matchId, onBack, onViewScorecard, onShareSync 
 
     // New batsman enters at the end the dismissed batsman vacated (which, after any
     // crossing above, may be the striker's or the non-striker's end).
-    const autoNextStriker = Math.max(striker, nonStriker) + 1
+    // The incoming batsman is the lowest index that is neither out nor the surviving
+    // batsman — NOT max(striker, nonStriker) + 1, which can pick a batsman who is
+    // already out when players came in out of order via the "Who's next?" picker.
     const outIdx = isWicket ? (outBatsmanIndex ?? striker) : null
+    let autoNextStriker = null
+    if (isWicket) {
+      const surviving = outIdx === striker ? nonStriker : striker
+      const outSet = new Set(
+        Object.entries(score.batsmen)
+          .filter(([, b]) => b.howOut && b.howOut !== 'not out')
+          .map(([i]) => Number(i))
+      )
+      outSet.add(outIdx)
+      autoNextStriker = nextAvailableBatsman(surviving, surviving, outSet)
+    }
     if (isWicket) {
       if (newNonStriker === outIdx) newNonStriker = autoNextStriker
       else newStriker = autoNextStriker
@@ -359,13 +374,14 @@ export default function Scoring({ matchId, onBack, onViewScorecard, onShareSync 
   function handleWicketSelectType(dismissalType) {
     setWicketDismissalType(dismissalType)
     setWicketRuns(0)
+    setWicketDelivery('legal')
     // Run-outs can dismiss either batsman; default to the striker.
     setWicketOutBatsman(dismissalType === 'run out' ? striker : null)
   }
 
   function handleWicketConfirm() {
     recordBall({
-      runs: wicketRuns,
+      ...buildWicketBall({ dismissalType: wicketDismissalType, delivery: wicketDelivery, runs: wicketRuns }),
       isWicket: true,
       dismissalType: wicketDismissalType,
       outBatsmanIndex: wicketDismissalType === 'run out' ? wicketOutBatsman : striker,
@@ -374,6 +390,7 @@ export default function Scoring({ matchId, onBack, onViewScorecard, onShareSync 
     setWicketDismissalType(null)
     setWicketRuns(0)
     setWicketOutBatsman(null)
+    setWicketDelivery('legal')
     setCustomWicketInput(false)
   }
 
@@ -456,9 +473,12 @@ export default function Scoring({ matchId, onBack, onViewScorecard, onShareSync 
   function openEditNames() {
     const aSize = match.teamASize ?? match.playersPerSide
     const bSize = match.teamBSize ?? match.playersPerSide
+    // Each row remembers its original index so a drag-reorder can remap the batting
+    // indices already stored on recorded balls.
+    const rows = arr => arr.map((name, orig) => ({ name, orig }))
     setEditNames({
-      teamA: ensureSlots(match.teamA.players, aSize),
-      teamB: ensureSlots(match.teamB.players, bSize)
+      teamA: rows(ensureSlots(match.teamA.players, aSize)),
+      teamB: rows(ensureSlots(match.teamB.players, bSize))
     })
     setSheet('editNames')
   }
@@ -472,9 +492,45 @@ export default function Scoring({ matchId, onBack, onViewScorecard, onShareSync 
     })
   }
 
+  // Innings in which a team batted (v1: team A always bats first).
+  function battingInningsOf(teamKey) {
+    return teamKey === 'teamA' ? 1 : 2
+  }
+
+  // Applies an index remap to the recorded balls of the team's batting innings and to
+  // the live crease, so past runs stay with the same player after a lineup edit.
+  async function remapTeamBatting(teamKey, mapIndex) {
+    const inn = battingInningsOf(teamKey)
+    const teamBalls = await getBalls(matchId, inn)
+    for (const { id, changes } of remapBattingIndices(teamBalls, mapIndex)) {
+      await updateBall(id, changes)
+    }
+    updateBallsState(inn, await getBalls(matchId, inn))
+    if (inn === innings) {
+      setStriker(mapIndex(striker))
+      setNonStriker(mapIndex(nonStriker))
+    }
+  }
+
+  // Players who have batted (or are at the crease) can't be removed — their runs
+  // are recorded against their index.
+  function battedIndices(teamKey) {
+    const inn = battingInningsOf(teamKey)
+    const used = battingIndicesUsed(inn === innings ? balls : (allInningsBalls[inn] || []))
+    if (inn === innings) {
+      used.add(striker)
+      used.add(nonStriker)
+    }
+    return used
+  }
+
   async function saveEditNames() {
-    const cleanA = editNames.teamA.map(n => n.trim())
-    const cleanB = editNames.teamB.map(n => n.trim())
+    const cleanA = editNames.teamA.map(r => r.name.trim())
+    const cleanB = editNames.teamB.map(r => r.name.trim())
+    for (const teamKey of ['teamA', 'teamB']) {
+      const order = editNames[teamKey].map(r => r.orig)
+      if (!isIdentityOrder(order)) await remapTeamBatting(teamKey, reorderIndexMap(order))
+    }
     await updateMatch(matchId, {
       teamA: { ...match.teamA, players: cleanA },
       teamB: { ...match.teamB, players: cleanB }
@@ -522,6 +578,8 @@ export default function Scoring({ matchId, onBack, onViewScorecard, onShareSync 
 
   // --- Remove player ---
   async function handleRemovePlayer(teamKey, index) {
+    // Removing a player who has batted would orphan their recorded runs.
+    if (battedIndices(teamKey).has(index)) return
     const team = match[teamKey]
     const updatedPlayers = [...(team.players || [])]
     updatedPlayers.splice(index, 1)
@@ -530,6 +588,8 @@ export default function Scoring({ matchId, onBack, onViewScorecard, onShareSync 
       ...prev,
       [teamKey]: { ...prev[teamKey], players: updatedPlayers }
     }))
+    // Later players shift up one slot — shift their recorded batting indices too.
+    await remapTeamBatting(teamKey, removalIndexMap(index))
   }
 
   // Innings break screen
@@ -714,6 +774,24 @@ export default function Scoring({ matchId, onBack, onViewScorecard, onShareSync 
                     />
                   )}
                 </div>
+                {wicketDeliveryOptions(wicketDismissalType).length > 1 && (
+                  <>
+                    <p style={{ margin: '14px 0 8px', fontWeight: 600, color: '#666', fontSize: 14 }}>
+                      Delivery
+                    </p>
+                    <div className="extras-runs">
+                      {wicketDeliveryOptions(wicketDismissalType).map(d => (
+                        <button
+                          key={d}
+                          className={wicketDelivery === d ? 'selected' : ''}
+                          onClick={() => setWicketDelivery(d)}
+                        >
+                          {d === 'legal' ? 'Legal' : d === 'wide' ? 'Wide' : 'No Ball'}
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                )}
                 {wicketDismissalType === 'run out' && (
                   <>
                     <p style={{ margin: '14px 0 8px', fontWeight: 600, color: '#666', fontSize: 14 }}>
@@ -910,13 +988,13 @@ export default function Scoring({ matchId, onBack, onViewScorecard, onShareSync 
               <DragList
                 items={editNames.teamA}
                 onChange={newOrder => setEditNames(prev => ({ ...prev, teamA: newOrder }))}
-                renderItem={(name, i) => (
+                renderItem={(row, i) => (
                   <input
                     type="text"
-                    value={name}
+                    value={row.name}
                     onChange={e => {
                       const arr = [...editNames.teamA]
-                      arr[i] = e.target.value
+                      arr[i] = { ...arr[i], name: e.target.value }
                       setEditNames(prev => ({ ...prev, teamA: arr }))
                     }}
                     placeholder={`Player ${i + 1}`}
@@ -930,13 +1008,13 @@ export default function Scoring({ matchId, onBack, onViewScorecard, onShareSync 
               <DragList
                 items={editNames.teamB}
                 onChange={newOrder => setEditNames(prev => ({ ...prev, teamB: newOrder }))}
-                renderItem={(name, i) => (
+                renderItem={(row, i) => (
                   <input
                     type="text"
-                    value={name}
+                    value={row.name}
                     onChange={e => {
                       const arr = [...editNames.teamB]
-                      arr[i] = e.target.value
+                      arr[i] = { ...arr[i], name: e.target.value }
                       setEditNames(prev => ({ ...prev, teamB: arr }))
                     }}
                     placeholder={`Player ${i + 1}`}
@@ -1126,14 +1204,22 @@ export default function Scoring({ matchId, onBack, onViewScorecard, onShareSync 
               <button className={removePlayerTeam === 'B' ? 'selected' : ''} onClick={() => setRemovePlayerTeam('B')}>{match.teamB.name}</button>
             </div>
             <div style={{ maxHeight: '40vh', overflowY: 'auto' }}>
-              {(removePlayerTeam === 'A' ? match.teamA : match.teamB).players?.map((name, i) => (
-                <div key={i} className="remove-player-row">
-                  <span>{name || `Player ${i + 1}`}</span>
-                  <button className="btn btn-danger btn-small" onClick={() => handleRemovePlayer(removePlayerTeam === 'A' ? 'teamA' : 'teamB', i)}>
-                    Remove
-                  </button>
-                </div>
-              ))}
+              {(() => {
+                const teamKey = removePlayerTeam === 'A' ? 'teamA' : 'teamB'
+                const batted = battedIndices(teamKey)
+                return match[teamKey].players?.map((name, i) => (
+                  <div key={i} className="remove-player-row">
+                    <span>{name || `Player ${i + 1}`}</span>
+                    {batted.has(i) ? (
+                      <small style={{ color: 'var(--text-light)' }}>Has batted</small>
+                    ) : (
+                      <button className="btn btn-danger btn-small" onClick={() => handleRemovePlayer(teamKey, i)}>
+                        Remove
+                      </button>
+                    )}
+                  </div>
+                ))
+              })()}
               {(!((removePlayerTeam === 'A' ? match.teamA : match.teamB).players?.length)) && (
                 <p style={{ color: '#999', fontSize: 14 }}>No named players</p>
               )}
