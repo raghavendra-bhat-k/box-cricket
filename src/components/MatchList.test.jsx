@@ -229,3 +229,29 @@ describe('MatchList - sync export buttons', () => {
     expect(onDeleteDay).toHaveBeenCalledWith('2026-06-20')
   })
 })
+
+describe('MatchList - summary', () => {
+  it('opens the summary for a tournament group', async () => {
+    const onSummary = vi.fn()
+    await db.matches.add({
+      date: '2026-06-20T10:00:00.000Z', dayKey: '2026-06-20', status: 'completed', tournamentName: 'Summer Cup',
+      teamA: { name: 'A', players: [] }, teamB: { name: 'B', players: [] }, totalOvers: 2, playersPerSide: 3,
+    })
+    render(<MatchList onResume={onResume} onView={onView} onRematch={onRematch} onImportFile={onImportFile} onSummary={onSummary} />)
+    await waitFor(() => screen.getByText('Summer Cup'))
+    fireEvent.click(screen.getByRole('button', { name: /Summary/ }))
+    expect(onSummary).toHaveBeenCalledWith({ type: 'tournament', value: 'Summer Cup', title: 'Summer Cup' })
+  })
+
+  it('opens the summary for a match-day group', async () => {
+    const onSummary = vi.fn()
+    await db.matches.add({
+      date: '2026-06-20T10:00:00.000Z', dayKey: '2026-06-20', status: 'completed', tournamentName: '',
+      teamA: { name: 'A', players: [] }, teamB: { name: 'B', players: [] }, totalOvers: 2, playersPerSide: 3,
+    })
+    render(<MatchList onResume={onResume} onView={onView} onRematch={onRematch} onImportFile={onImportFile} onSummary={onSummary} />)
+    await waitFor(() => screen.getByText(jun20Label))
+    fireEvent.click(screen.getByRole('button', { name: /Summary/ }))
+    expect(onSummary).toHaveBeenCalledWith({ type: 'day', value: '2026-06-20', title: jun20Label })
+  })
+})
