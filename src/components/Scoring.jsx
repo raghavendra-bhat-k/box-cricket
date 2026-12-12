@@ -1,11 +1,18 @@
 import { useState, useEffect, useCallback } from 'react'
 import { getMatch, updateMatch, getBalls, addBall, removeLastBall, updateBall } from '../db'
 import { calculateScore, getCurrentOver, ballDisplay, formatOvers, restoreStateFromBalls, nextAvailableBatsman, wicketDeliveryOptions, buildWicketBall } from '../utils/scoring'
-import { remapBattingIndices, reorderIndexMap, isIdentityOrder, removalIndexMap, battingIndicesUsed } from '../utils/lineup'
+import { remapBattingIndices, reorderIndexMap, isIdentityOrder, removalIndexMap, battingIndicesUsed, creaseAtBall, incomingBatsmanOptions, replaceInLaterBalls } from '../utils/lineup'
 import MiniScorebar from './MiniScorebar'
 import BallLog from './BallLog'
 import Icon from './Icon'
 import DragList from './DragList'
+
+// Opening batsmen chosen for an innings ({ striker, nonStriker }); matches that never
+// chose openers default to batsmen 0 and 1.
+function openersOf(match, innings) {
+  const o = match?.openingBatsmen?.[innings]
+  return { striker: o?.striker ?? 0, nonStriker: o?.nonStriker ?? 1 }
+}
 
 export default function Scoring({ matchId, onBack, onViewScorecard, onShareSync }) {
   const [match, setMatch] = useState(null)
@@ -44,6 +51,8 @@ export default function Scoring({ matchId, onBack, onViewScorecard, onShareSync 
   const [oversInput, setOversInput] = useState(0)
   const [removePlayerTeam, setRemovePlayerTeam] = useState('A')
   const [allInningsBalls, setAllInningsBalls] = useState({ 1: [], 2: [] })
+  const [openerPick, setOpenerPick] = useState({ striker: 0, nonStriker: 1 }) // opening batsmen being chosen
+  const [editWicketPick, setEditWicketPick] = useState(null) // { ballId, candidates, defaultIndex } after editing a ball into a wicket
 
   function updateBallsState(inningsNumber, updatedBalls) {
     setAllInningsBalls(prev => ({ ...prev, [inningsNumber]: updatedBalls }))
@@ -60,13 +69,13 @@ export default function Scoring({ matchId, onBack, onViewScorecard, onShareSync 
     setBalls(b)
     setAllInningsBalls(prev => ({ ...prev, [currentInnings]: b }))
 
-    // Restore player positions from ball history
-    if (b.length > 0) {
-      const restored = restoreStateFromBalls(b)
-      setStriker(restored.striker)
-      setNonStriker(restored.nonStriker)
-      setBowlerIdx(restored.bowlerIdx)
-    }
+    // Restore player positions from ball history, starting from the chosen openers.
+    const opening = openersOf(m, currentInnings)
+    const restored = restoreStateFromBalls(b, opening)
+    setStriker(restored.striker)
+    setNonStriker(restored.nonStriker)
+    setBowlerIdx(restored.bowlerIdx)
+    setOpenerPick(opening)
 
     if (currentInnings === 2) {
       const firstBalls = await getBalls(matchId, 1)
@@ -284,16 +293,30 @@ export default function Scoring({ matchId, onBack, onViewScorecard, onShareSync 
   }
 
   function recalculateState(updatedBalls) {
-    if (updatedBalls.length > 0) {
-      const restored = restoreStateFromBalls(updatedBalls)
-      setStriker(restored.striker)
-      setNonStriker(restored.nonStriker)
-      setBowlerIdx(restored.bowlerIdx)
-    } else {
-      setStriker(0)
-      setNonStriker(1)
-      setBowlerIdx(0)
-    }
+    const restored = restoreStateFromBalls(updatedBalls, openersOf(match, innings))
+    setStriker(restored.striker)
+    setNonStriker(restored.nonStriker)
+    setBowlerIdx(restored.bowlerIdx)
+  }
+
+  // --- Opening batsmen ---
+  // Asked at the start of each innings (before the first ball). Saved per innings on
+  // the match so every replay of the ball log starts from the right pair.
+  const needOpeners = balls.length === 0 && !match.openingBatsmen?.[innings] &&
+    !isInningsOver && !targetChased && match.status !== 'completed' && !showInningsBreak
+
+  function openOpeners() {
+    setOpenerPick({ striker, nonStriker })
+    setSheet('openers')
+  }
+
+  async function saveOpeners(pick) {
+    const openingBatsmen = { ...(match.openingBatsmen || {}), [innings]: { striker: pick.striker, nonStriker: pick.nonStriker } }
+    await updateMatch(matchId, { openingBatsmen })
+    setMatch(prev => ({ ...prev, openingBatsmen }))
+    setStriker(pick.striker)
+    setNonStriker(pick.nonStriker)
+    setSheet(null)
   }
 
   function swapStriker() {
@@ -354,9 +377,11 @@ export default function Scoring({ matchId, onBack, onViewScorecard, onShareSync 
 
   async function startSecondInnings() {
     await updateMatch(matchId, { currentInnings: 2 })
+    const opening = openersOf(match, 2)
     setInnings(2)
-    setStriker(0)
-    setNonStriker(1)
+    setStriker(opening.striker)
+    setNonStriker(opening.nonStriker)
+    setOpenerPick(opening)
     setBowlerIdx(0)
     setShowInningsBreak(false)
     const b = await getBalls(matchId, 2)
@@ -436,14 +461,75 @@ export default function Scoring({ matchId, onBack, onViewScorecard, onShareSync 
     setSheet('editBall')
   }
 
+  // Saving an edit keeps the rest of the innings consistent with it:
+  //  - a ball edited INTO a wicket brings in a new batsman (default: lowest available,
+  //    then the scorer can pick), and the dismissed batsman's later balls move to them;
+  //  - changing who was run out keeps the same incoming batsman, so the other batsman
+  //    now carries on in the later balls;
+  //  - a wicket edited OUT means the dismissed batsman carried on instead of the one
+  //    who came in.
   async function saveEditBall() {
     if (!editingBall) return
     const { id, ...changes } = editingBall
+    const original = balls.find(b => b.id === id) || {}
+    const wasWicket = !!original.isWicket
+    const originalOut = wasWicket ? (original.outBatsmanIndex ?? original.batsmanIndex) : null
+    let newOut = null
+    if (changes.isWicket) {
+      newOut = changes.dismissalType === 'run out' ? (changes.outBatsmanIndex ?? changes.batsmanIndex) : changes.batsmanIndex
+      changes.outBatsmanIndex = newOut
+    } else {
+      changes.outBatsmanIndex = null
+      changes.newBatsmanIndex = null
+    }
+
+    const laterUpdates = []
+    let pick = null
+    if (changes.isWicket && !wasWicket) {
+      const edited = balls.map(b => (b.id === id ? { ...b, ...changes } : b))
+      const opts = incomingBatsmanOptions(edited, id, newOut, battingPlayerCount, openersOf(match, innings))
+      changes.newBatsmanIndex = opts.defaultIndex
+      laterUpdates.push(...replaceInLaterBalls(balls, id, newOut, opts.defaultIndex))
+      const allOut = calculateScore(edited).wickets >= battingPlayerCount - 1
+      if (opts.candidates.length > 0 && !allOut) {
+        pick = { ballId: id, candidates: opts.candidates, defaultIndex: opts.defaultIndex }
+      }
+    } else if (changes.isWicket && wasWicket && newOut !== originalOut) {
+      laterUpdates.push(...replaceInLaterBalls(balls, id, newOut, originalOut))
+    } else if (!changes.isWicket && wasWicket) {
+      laterUpdates.push(...replaceInLaterBalls(balls, id, original.newBatsmanIndex, originalOut))
+    }
+
     await updateBall(id, changes)
+    for (const { id: laterId, changes: laterChanges } of laterUpdates) {
+      await updateBall(laterId, laterChanges)
+    }
     const updatedBalls = await getBalls(matchId, innings)
     updateBallsState(innings, updatedBalls)
     recalculateState(updatedBalls)
     setEditingBall(null)
+    if (pick) {
+      setEditWicketPick(pick)
+      setSheet('editNextBatsman')
+    } else {
+      setSheet(null)
+    }
+  }
+
+  // The scorer picked a different incoming batsman for a ball edited into a wicket.
+  async function chooseEditedIncoming(index) {
+    const { ballId, defaultIndex } = editWicketPick
+    if (index !== defaultIndex) {
+      const current = await getBalls(matchId, innings)
+      await updateBall(ballId, { newBatsmanIndex: index })
+      for (const { id, changes } of replaceInLaterBalls(current, ballId, defaultIndex, index)) {
+        await updateBall(id, changes)
+      }
+      const updatedBalls = await getBalls(matchId, innings)
+      updateBallsState(innings, updatedBalls)
+      recalculateState(updatedBalls)
+    }
+    setEditWicketPick(null)
     setSheet(null)
   }
 
@@ -506,6 +592,14 @@ export default function Scoring({ matchId, onBack, onViewScorecard, onShareSync 
       await updateBall(id, changes)
     }
     updateBallsState(inn, await getBalls(matchId, inn))
+    // Read the stored match: both teams can be remapped in one save.
+    const stored = await getMatch(matchId)
+    const opening = stored?.openingBatsmen?.[inn]
+    if (opening) {
+      const openingBatsmen = { ...stored.openingBatsmen, [inn]: { striker: mapIndex(opening.striker), nonStriker: mapIndex(opening.nonStriker) } }
+      await updateMatch(matchId, { openingBatsmen })
+      setMatch(prev => ({ ...prev, openingBatsmen }))
+    }
     if (inn === innings) {
       setStriker(mapIndex(striker))
       setNonStriker(mapIndex(nonStriker))
@@ -517,6 +611,12 @@ export default function Scoring({ matchId, onBack, onViewScorecard, onShareSync 
   function battedIndices(teamKey) {
     const inn = battingInningsOf(teamKey)
     const used = battingIndicesUsed(inn === innings ? balls : (allInningsBalls[inn] || []))
+    // Chosen openers have batted even if one never faced a ball.
+    const opening = match.openingBatsmen?.[inn]
+    if (opening) {
+      used.add(opening.striker)
+      used.add(opening.nonStriker)
+    }
     if (inn === innings) {
       used.add(striker)
       used.add(nonStriker)
@@ -921,6 +1021,11 @@ export default function Scoring({ matchId, onBack, onViewScorecard, onShareSync 
               <button className="menu-item" onClick={() => { setSheet(null); openBowlerSelect() }}>
                 Change Bowler
               </button>
+              {balls.length === 0 && !isInningsOver && (
+                <button className="menu-item" onClick={openOpeners}>
+                  Choose Opening Batsmen
+                </button>
+              )}
               <button className="menu-item" onClick={openEditNames}>
                 Edit Player Names
               </button>
@@ -1102,6 +1207,27 @@ export default function Scoring({ matchId, onBack, onViewScorecard, onShareSync 
                 </div>
               </div>
             )}
+            {editingBall.isWicket && editingBall.dismissalType === 'run out' && (() => {
+              const crease = creaseAtBall(balls, editingBall.id, openersOf(match, innings))
+              const outIdx = editingBall.outBatsmanIndex ?? editingBall.batsmanIndex
+              return (
+                <div className="edit-ball-section">
+                  <label>Who is out?</label>
+                  <div className="edit-ball-runs">
+                    {[crease.striker, crease.nonStriker].map(idx => (
+                      <button
+                        key={idx}
+                        className={`edit-run-btn ${outIdx === idx ? 'selected' : ''}`}
+                        onClick={() => setEditingBall(prev => ({ ...prev, outBatsmanIndex: idx }))}
+                        style={{ width: 'auto', borderRadius: 8, padding: '6px 10px', fontSize: 13 }}
+                      >
+                        {getPlayerName('bat', idx)}{idx === crease.striker ? ' (striker)' : ''}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )
+            })()}
             {editingBall.isExtra && (
               <div className="edit-ball-section">
                 <label>Extra runs</label>
@@ -1334,6 +1460,76 @@ export default function Scoring({ matchId, onBack, onViewScorecard, onShareSync 
           </div>
         )
       })()}
+
+      {/* Opening batsmen — asked before the first ball of each innings */}
+      {(sheet === 'openers' || (sheet === null && needOpeners)) && (
+        <div className="bottom-sheet-overlay">
+          <div className="bottom-sheet" onClick={e => e.stopPropagation()}>
+            <h3>Opening Batsmen</h3>
+            <p style={{ fontSize: 13, color: 'var(--text-light)', marginBottom: 12 }}>
+              {battingTeam.name} — who opens the batting?
+            </p>
+            <div style={{ maxHeight: '50vh', overflowY: 'auto' }}>
+              {[['striker', 'On strike'], ['nonStriker', 'Non-striker']].map(([role, label]) => {
+                const other = role === 'striker' ? openerPick.nonStriker : openerPick.striker
+                return (
+                  <div key={role} className="edit-ball-section" role="group" aria-label={label}>
+                    <label>{label}</label>
+                    <div className="sheet-options">
+                      {Array.from({ length: battingPlayerCount }, (_, i) => i).map(i => (
+                        <button
+                          key={i}
+                          className={`sheet-option ${openerPick[role] === i ? 'selected' : ''}`}
+                          // Picking the batsman already chosen for the other end swaps the two.
+                          onClick={() => setOpenerPick(prev => (i === other
+                            ? { striker: prev.nonStriker, nonStriker: prev.striker }
+                            : { ...prev, [role]: i }))}
+                        >
+                          {getPlayerName('bat', i)}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+            <button className="btn btn-primary" style={{ width: '100%', marginTop: 12 }} onClick={() => saveOpeners(openerPick)}>
+              Start with {getPlayerName('bat', openerPick.striker)} on strike
+            </button>
+            <button className="sheet-cancel" onClick={() => saveOpeners({ striker: 0, nonStriker: 1 })}>
+              Use batting order ({getPlayerName('bat', 0)} & {getPlayerName('bat', 1)})
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Incoming batsman after a ball was edited into a wicket */}
+      {sheet === 'editNextBatsman' && editWicketPick && (
+        <div className="bottom-sheet-overlay">
+          <div className="bottom-sheet" onClick={e => e.stopPropagation()}>
+            <h3>Who came in next?</h3>
+            <p style={{ fontSize: 13, color: 'var(--text-light)', marginBottom: 12 }}>
+              {battingTeam.name} — the batsman who replaced the dismissed player on that ball
+            </p>
+            <div style={{ maxHeight: '45vh', overflowY: 'auto' }}>
+              {editWicketPick.candidates.map(i => (
+                <button
+                  key={i}
+                  className="menu-item"
+                  style={{ fontWeight: i === editWicketPick.defaultIndex ? 700 : 500 }}
+                  onClick={() => chooseEditedIncoming(i)}
+                >
+                  {getPlayerName('bat', i)}
+                  {i === editWicketPick.defaultIndex && ' (next in order)'}
+                </button>
+              ))}
+            </div>
+            <button className="sheet-cancel" onClick={() => chooseEditedIncoming(editWicketPick.defaultIndex)}>
+              Use Next in Order ({getPlayerName('bat', editWicketPick.defaultIndex)})
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Who's in next? — shown after a wicket when named batting players remain */}
       {sheet === 'nextBatsman' && (

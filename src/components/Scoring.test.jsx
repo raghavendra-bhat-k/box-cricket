@@ -62,8 +62,10 @@ describe('Scoring - basic rendering', () => {
     const id = await createTestMatch()
     renderScoring(id)
     await waitFor(() => {
-      expect(screen.getByText(/Alice/)).toBeInTheDocument()
-      expect(screen.getByText(/Bob/)).toBeInTheDocument()
+      // Scoreboard: striker marked with *, non-striker and bowler shown by name.
+      // (The opening-batsmen sheet also lists the players, so match the scoreboard text.)
+      expect(screen.getByText('*Alice')).toBeInTheDocument()
+      expect(screen.getAllByText(/Bob/).length).toBeGreaterThan(0)
       expect(screen.getByText(/George/)).toBeInTheDocument()
     })
   })
@@ -1163,7 +1165,7 @@ describe('Scoring - per-team sizes', () => {
     await waitFor(() => {
       expect(screen.getByText('W')).toBeInTheDocument()
       // Should render without crashing
-      expect(screen.getByText(/Old A/)).toBeInTheDocument()
+      expect(screen.getAllByText(/Old A/).length).toBeGreaterThan(0)
     })
   })
 })
@@ -1501,5 +1503,247 @@ describe('Scoring - reordering the lineup keeps runs with the right player', () 
     })
     // Bob is still the striker (now slot 2).
     await waitFor(() => expect(screen.getByText('*Bob')).toBeInTheDocument())
+  })
+})
+
+// ─── Opening batsmen (v1) ───────────────────────────────────────
+
+const crease = () => [...document.querySelectorAll('.name')].slice(0, 2).map(e => e.textContent)
+const openersSheet = () => screen.getByText('Opening Batsmen').closest('.bottom-sheet')
+
+describe('Scoring - choose opening batsmen', () => {
+  it('asks for openers before the first ball and keeps them through a reload', async () => {
+    const id = await createTestMatch()
+    const { unmount } = renderScoring(id)
+    await waitFor(() => screen.getByText('Opening Batsmen'))
+
+    fireEvent.click(within(within(openersSheet()).getByRole('group', { name: 'On strike' })).getByText('Charlie'))
+    fireEvent.click(within(within(openersSheet()).getByRole('group', { name: 'Non-striker' })).getByText('Eve'))
+    // Picking the other end's batsman swaps the two; swap back again.
+    fireEvent.click(within(within(openersSheet()).getByRole('group', { name: 'Non-striker' })).getByText('Charlie'))
+    expect(screen.getByText('Start with Eve on strike')).toBeInTheDocument()
+    fireEvent.click(within(within(openersSheet()).getByRole('group', { name: 'On strike' })).getByText('Charlie'))
+    fireEvent.click(screen.getByText('Start with Charlie on strike'))
+
+    await waitFor(() => expect(screen.queryByText('Opening Batsmen')).toBeNull())
+    expect(crease()).toEqual(['*Charlie', 'Eve'])
+    expect((await db.matches.get(id)).openingBatsmen).toEqual({ 1: { striker: 2, nonStriker: 4 } })
+
+    fireEvent.click(screen.getByRole('button', { name: '0' }))
+    await waitFor(async () => expect(await getBalls(id, 1)).toHaveLength(1))
+    expect((await getBalls(id, 1))[0].batsmanIndex).toBe(2)
+
+    // Reload: the non-striker is still Eve (not batsman #2, Bob).
+    unmount()
+    renderScoring(id)
+    await waitFor(() => expect(crease()).toEqual(['*Charlie', 'Eve']))
+    expect(screen.queryByText('Opening Batsmen')).toBeNull()
+  })
+
+  it('uses the batting order when the scorer skips the choice', async () => {
+    const id = await createTestMatch()
+    renderScoring(id)
+    await waitFor(() => screen.getByText('Opening Batsmen'))
+    fireEvent.click(screen.getByText('Use batting order (Alice & Bob)'))
+    await waitFor(() => expect(screen.queryByText('Opening Batsmen')).toBeNull())
+    expect(crease()).toEqual(['*Alice', 'Bob'])
+    expect((await db.matches.get(id)).openingBatsmen).toEqual({ 1: { striker: 0, nonStriker: 1 } })
+  })
+
+  it('undoing every ball returns to the chosen openers', async () => {
+    const id = await createTestMatch()
+    await db.matches.update(id, { openingBatsmen: { 1: { striker: 3, nonStriker: 5 } } })
+    renderScoring(id)
+    await waitFor(() => expect(crease()).toEqual(['*Dave', 'Frank']))
+    fireEvent.click(screen.getByRole('button', { name: '1' }))
+    await waitFor(() => expect(crease()).toEqual(['*Frank', 'Dave']))
+    fireEvent.click(screen.getByText('Undo'))
+    await waitFor(() => expect(crease()).toEqual(['*Dave', 'Frank']))
+  })
+
+  it('can change openers from the menu until the first ball', async () => {
+    const id = await createTestMatch()
+    await db.matches.update(id, { openingBatsmen: { 1: { striker: 0, nonStriker: 1 } } })
+    renderScoring(id)
+    await waitFor(() => screen.getByRole('button', { name: 'W' }))
+    fireEvent.click(document.querySelector('.menu-dots'))
+    fireEvent.click(screen.getByText('Choose Opening Batsmen'))
+    // Tapping Bob (currently the non-striker) for strike swaps the two openers.
+    fireEvent.click(within(within(openersSheet()).getByRole('group', { name: 'On strike' })).getByText('Bob'))
+    fireEvent.click(screen.getByText('Start with Bob on strike'))
+    await waitFor(() => expect(crease()).toEqual(['*Bob', 'Alice']))
+
+    fireEvent.click(screen.getByRole('button', { name: '0' }))
+    await waitFor(async () => expect(await getBalls(id, 1)).toHaveLength(1))
+    fireEvent.click(document.querySelector('.menu-dots'))
+    expect(screen.queryByText('Choose Opening Batsmen')).toBeNull()
+  })
+
+  it('asks again for the second innings', async () => {
+    const id = await createTestMatch({ totalOvers: 1 })
+    await db.matches.update(id, { openingBatsmen: { 1: { striker: 0, nonStriker: 1 } } })
+    for (let i = 0; i < 6; i++) {
+      await addBall({ matchId: id, innings: 1, batsmanIndex: 0, bowlerIndex: 0, runs: 0, isExtra: false, isWicket: false })
+    }
+    renderScoring(id)
+    await waitFor(() => screen.getByText('Start 2nd Innings'))
+    fireEvent.click(screen.getByText('Start 2nd Innings'))
+    await waitFor(() => screen.getByText('Opening Batsmen'))
+    expect(within(openersSheet()).getByText('Team B — who opens the batting?')).toBeInTheDocument()
+    fireEvent.click(within(within(openersSheet()).getByRole('group', { name: 'On strike' })).getByText('Iris'))
+    fireEvent.click(screen.getByText('Start with Iris on strike'))
+    await waitFor(() => expect(crease()).toEqual(['*Iris', 'Helen']))
+    expect((await db.matches.get(id)).openingBatsmen[2]).toEqual({ striker: 2, nonStriker: 1 })
+  })
+
+  it('remaps chosen openers when a player is removed', async () => {
+    const id = await createTestMatch()
+    await db.matches.update(id, { openingBatsmen: { 1: { striker: 3, nonStriker: 5 } } })
+    renderScoring(id)
+    await waitFor(() => expect(crease()).toEqual(['*Dave', 'Frank']))
+    fireEvent.click(document.querySelector('.menu-dots'))
+    fireEvent.click(screen.getByText('Remove Player'))
+    await waitFor(() => screen.getByText('Charlie'))
+    // Openers can't be removed; Charlie (2) can, which shifts Dave and Frank up one slot.
+    expect(within(screen.getByText('Dave').closest('.remove-player-row')).getByText('Has batted')).toBeInTheDocument()
+    fireEvent.click(within(screen.getByText('Charlie').closest('.remove-player-row')).getByText('Remove'))
+    await waitFor(async () => expect((await db.matches.get(id)).openingBatsmen[1]).toEqual({ striker: 2, nonStriker: 4 }))
+    fireEvent.click(screen.getByText('Back'))
+    fireEvent.click(screen.getByText('Undo')) // no balls: re-derives from the stored openers
+    await waitFor(() => expect(crease()).toEqual(['*Dave', 'Frank']))
+  })
+})
+
+// ─── Editing a ball into a wicket (v1) ──────────────────────────
+
+async function seedBalls(id, list) {
+  for (const extra of list) {
+    await addBall({ matchId: id, innings: 1, bowlerIndex: 0, runs: 0, isExtra: false, extraType: null, extraRuns: 0, isWicket: false, dismissalType: null, ...extra })
+  }
+}
+
+function openEdit(i) {
+  fireEvent.click(document.querySelectorAll('.current-over .ball-dot')[i])
+  return screen.getByText('Edit Delivery').closest('.bottom-sheet')
+}
+
+describe('Scoring - editing a ball into a wicket picks the next batsman', () => {
+  it('asks who came in and moves the dismissed batsman\'s later balls to them', async () => {
+    const id = await createTestMatch()
+    await db.matches.update(id, { openingBatsmen: { 1: { striker: 0, nonStriker: 1 } } })
+    // Alice faces three dots; ball 1 should have been a wicket.
+    await seedBalls(id, [{ batsmanIndex: 0 }, { batsmanIndex: 0 }, { batsmanIndex: 0 }])
+    renderScoring(id)
+    await waitFor(() => expect(document.querySelectorAll('.current-over .ball-dot')).toHaveLength(3))
+
+    const sheet = openEdit(0)
+    fireEvent.click(within(sheet).getByText('W'))
+    fireEvent.click(within(sheet).getByText('Bowled'))
+    fireEvent.click(within(sheet).getByText('Save Changes'))
+
+    await waitFor(() => screen.getByText('Who came in next?'))
+    expect(screen.getByText('Charlie (next in order)')).toBeInTheDocument()
+    // Alice (out) and Bob (at the crease) are not offered.
+    const pick = screen.getByText('Who came in next?').closest('.bottom-sheet')
+    expect(within(pick).queryByText('Alice')).toBeNull()
+    expect(within(pick).queryByText('Bob')).toBeNull()
+    fireEvent.click(within(pick).getByText('Eve'))
+
+    await waitFor(async () => {
+      const balls = await getBalls(id, 1)
+      expect(balls[0]).toMatchObject({ isWicket: true, dismissalType: 'bowled', outBatsmanIndex: 0, newBatsmanIndex: 4 })
+      expect(balls[1].batsmanIndex).toBe(4)
+      expect(balls[2].batsmanIndex).toBe(4)
+    })
+    await waitFor(() => expect(crease()).toEqual(['*Eve', 'Bob']))
+  })
+
+  it('keeps the default incoming batsman when the scorer accepts it', async () => {
+    const id = await createTestMatch()
+    await db.matches.update(id, { openingBatsmen: { 1: { striker: 0, nonStriker: 1 } } })
+    await seedBalls(id, [{ batsmanIndex: 0 }, { batsmanIndex: 0 }])
+    renderScoring(id)
+    await waitFor(() => expect(document.querySelectorAll('.current-over .ball-dot')).toHaveLength(2))
+
+    const sheet = openEdit(1)
+    fireEvent.click(within(sheet).getByText('W'))
+    fireEvent.click(within(sheet).getByText('Caught'))
+    fireEvent.click(within(sheet).getByText('Save Changes'))
+    await waitFor(() => screen.getByText('Use Next in Order (Charlie)'))
+    fireEvent.click(screen.getByText('Use Next in Order (Charlie)'))
+
+    await waitFor(async () => {
+      const balls = await getBalls(id, 1)
+      expect(balls[1]).toMatchObject({ isWicket: true, outBatsmanIndex: 0, newBatsmanIndex: 2 })
+    })
+    await waitFor(() => expect(crease()).toEqual(['*Charlie', 'Bob']))
+  })
+
+  it('lets the scorer say the non-striker was run out', async () => {
+    const id = await createTestMatch()
+    await db.matches.update(id, { openingBatsmen: { 1: { striker: 0, nonStriker: 1 } } })
+    await seedBalls(id, [{ batsmanIndex: 0 }, { batsmanIndex: 0 }])
+    renderScoring(id)
+    await waitFor(() => expect(document.querySelectorAll('.current-over .ball-dot')).toHaveLength(2))
+
+    const sheet = openEdit(0)
+    fireEvent.click(within(sheet).getByText('W')) // defaults to run out
+    expect(within(sheet).getByText('Who is out?')).toBeInTheDocument()
+    fireEvent.click(within(sheet).getByText('Bob'))
+    fireEvent.click(within(sheet).getByText('Save Changes'))
+    await waitFor(() => screen.getByText('Who came in next?'))
+    fireEvent.click(screen.getByText('Use Next in Order (Charlie)'))
+
+    await waitFor(async () => {
+      const balls = await getBalls(id, 1)
+      expect(balls[0]).toMatchObject({ isWicket: true, dismissalType: 'run out', outBatsmanIndex: 1, newBatsmanIndex: 2 })
+      expect(balls[1].batsmanIndex).toBe(0) // Alice is still in
+    })
+    // Alice on strike, Charlie replaced Bob at the other end.
+    await waitFor(() => expect(crease()).toEqual(['*Alice', 'Charlie']))
+  })
+
+  it('changing who was run out keeps the incoming batsman and the other batsman carries on', async () => {
+    const id = await createTestMatch()
+    await db.matches.update(id, { openingBatsmen: { 1: { striker: 0, nonStriker: 1 } } })
+    // Ball 1: Alice run out, Charlie in. Ball 2: Charlie faces.
+    await seedBalls(id, [
+      { batsmanIndex: 0, isWicket: true, dismissalType: 'run out', outBatsmanIndex: 0, newBatsmanIndex: 2 },
+      { batsmanIndex: 2 },
+    ])
+    renderScoring(id)
+    await waitFor(() => expect(document.querySelectorAll('.current-over .ball-dot')).toHaveLength(2))
+
+    const sheet = openEdit(0)
+    fireEvent.click(within(sheet).getByText('Bob')) // it was Bob who was run out
+    fireEvent.click(within(sheet).getByText('Save Changes'))
+
+    await waitFor(async () => {
+      const balls = await getBalls(id, 1)
+      expect(balls[0]).toMatchObject({ outBatsmanIndex: 1, newBatsmanIndex: 2 })
+    })
+    expect(screen.queryByText('Who came in next?')).toBeNull()
+  })
+
+  it('removing a wicket puts the dismissed batsman back for the later balls', async () => {
+    const id = await createTestMatch()
+    await db.matches.update(id, { openingBatsmen: { 1: { striker: 0, nonStriker: 1 } } })
+    await seedBalls(id, [
+      { batsmanIndex: 0, isWicket: true, dismissalType: 'bowled', outBatsmanIndex: 0, newBatsmanIndex: 2 },
+      { batsmanIndex: 2 },
+    ])
+    renderScoring(id)
+    await waitFor(() => expect(document.querySelectorAll('.current-over .ball-dot')).toHaveLength(2))
+
+    const sheet = openEdit(0)
+    fireEvent.click(within(sheet).getByText('W')) // toggle the wicket off
+    fireEvent.click(within(sheet).getByText('Save Changes'))
+
+    await waitFor(async () => {
+      const balls = await getBalls(id, 1)
+      expect(balls[0]).toMatchObject({ isWicket: false, outBatsmanIndex: null, newBatsmanIndex: null })
+      expect(balls[1].batsmanIndex).toBe(0)
+    })
+    await waitFor(() => expect(crease()).toEqual(['*Alice', 'Bob']))
   })
 })

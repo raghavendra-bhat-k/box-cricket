@@ -951,3 +951,24 @@ describe('ballDisplay — wickets off extras', () => {
     expect(ballDisplay({ isWicket: true, isExtra: false, runs: 1 })).toBe('W1')
   })
 })
+
+describe('restoreStateFromBalls — chosen openers', () => {
+  it('returns the openers when no ball has been bowled', () => {
+    expect(restoreStateFromBalls([], { striker: 3, nonStriker: 5, bowlerIdx: 2 }))
+      .toEqual({ striker: 3, nonStriker: 5, bowlerIdx: 2 })
+  })
+
+  it('keeps the chosen non-striker after the first ball', () => {
+    const state = restoreStateFromBalls([makeBall({ batsmanIndex: 3, runs: 0 })], { striker: 3, nonStriker: 5 })
+    expect(state).toMatchObject({ striker: 3, nonStriker: 5 })
+  })
+
+  it('rotates between the chosen openers', () => {
+    const state = restoreStateFromBalls([makeBall({ batsmanIndex: 3, runs: 1 })], { striker: 3, nonStriker: 5 })
+    expect(state).toMatchObject({ striker: 5, nonStriker: 3 })
+  })
+
+  it('defaults to batsmen 0 and 1 without openers', () => {
+    expect(restoreStateFromBalls([])).toEqual({ striker: 0, nonStriker: 1, bowlerIdx: 0 })
+  })
+})

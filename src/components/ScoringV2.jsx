@@ -22,6 +22,15 @@ import Icon from './Icon'
 // The guided full-screen flows (toss, opening batsmen/bowler, forced bowler per
 // over, detailed wicket) and undo/redo layer on in later phases. Audit events
 // are recorded here so a match is replayable from creation.
+// The guided opening line-up (openingSetup) applies to the first innings. Every
+// replay of the ball log starts from it — otherwise the chosen non-striker is lost
+// after the first ball, an undo or a reload.
+function openersFor(match, innings) {
+  const o = innings === 1 ? match?.openingSetup : null
+  if (!o) return {}
+  return { striker: o.striker, nonStriker: o.nonStriker, bowlerIdx: o.bowlerIndex }
+}
+
 export default function ScoringV2({ matchId, settings = {}, onBack, onViewScorecard }) {
   const [match, setMatch] = useState(null)
   const [balls, setBalls] = useState([])
@@ -70,11 +79,11 @@ export default function ScoringV2({ matchId, settings = {}, onBack, onViewScorec
     setBalls(b)
 
     if (b.length > 0) {
-      const restored = restoreStateFromBalls(b)
+      const restored = restoreStateFromBalls(b, openersFor(m, currentInnings))
       setStriker(restored.striker)
       setNonStriker(restored.nonStriker)
       setBowlerIdx(restored.bowlerIdx)
-    } else if (m.openingSetup) {
+    } else if (currentInnings === 1 && m.openingSetup) {
       // Honour a chosen opening line-up (set by the Phase 4 flow) before any ball.
       setStriker(m.openingSetup.striker ?? 0)
       setNonStriker(m.openingSetup.nonStriker ?? 1)
@@ -207,7 +216,7 @@ export default function ScoringV2({ matchId, settings = {}, onBack, onViewScorec
 
     const updatedBalls = await getBalls(matchId, innings)
     setBalls(updatedBalls)
-    const restored = restoreStateFromBalls(updatedBalls)
+    const restored = restoreStateFromBalls(updatedBalls, openersFor(match, innings))
     setStriker(restored.striker)
     setNonStriker(restored.nonStriker)
     setBowlerIdx(restored.bowlerIdx)
@@ -240,14 +249,15 @@ export default function ScoringV2({ matchId, settings = {}, onBack, onViewScorec
   // Re-derives striker/non-striker/bowler from the ball log (the source of truth).
   function applyDerivedState(updatedBalls) {
     if (updatedBalls.length > 0) {
-      const restored = restoreStateFromBalls(updatedBalls)
+      const restored = restoreStateFromBalls(updatedBalls, openersFor(match, innings))
       setStriker(restored.striker)
       setNonStriker(restored.nonStriker)
       setBowlerIdx(restored.bowlerIdx)
     } else {
-      setStriker(match.openingSetup?.striker ?? 0)
-      setNonStriker(match.openingSetup?.nonStriker ?? 1)
-      setBowlerIdx(match.openingSetup?.bowlerIndex ?? 0)
+      const o = openersFor(match, innings)
+      setStriker(o.striker ?? 0)
+      setNonStriker(o.nonStriker ?? 1)
+      setBowlerIdx(o.bowlerIdx ?? 0)
     }
   }
 
@@ -397,7 +407,7 @@ export default function ScoringV2({ matchId, settings = {}, onBack, onViewScorec
     await record('batsmanSelected', { index, end })
     const updatedBalls = await getBalls(matchId, innings)
     setBalls(updatedBalls)
-    const restored = restoreStateFromBalls(updatedBalls)
+    const restored = restoreStateFromBalls(updatedBalls, openersFor(match, innings))
     setStriker(restored.striker)
     setNonStriker(restored.nonStriker)
     setBowlerIdx(restored.bowlerIdx)
