@@ -83,10 +83,14 @@ export default function ScoringV2({ matchId, settings = {}, onBack, onViewScorec
   const loadData = useCallback(async () => {
     const m = await getMatch(matchId)
     if (!m) return
-    setMatch(m)
     const currentInnings = m.currentInnings || 1
-    setInnings(currentInnings)
+    // Read everything first, then set state in one batch: otherwise the screen
+    // renders the match with no balls for a moment (flashing the opening-batsmen
+    // sheet on a match already in progress, and racing any tap made meanwhile).
     const b = await getBalls(matchId, currentInnings)
+    const firstBalls = currentInnings === 2 ? await getBalls(matchId, 1) : null
+    setMatch(m)
+    setInnings(currentInnings)
     setBalls(b)
 
     if (b.length > 0) {
@@ -102,7 +106,6 @@ export default function ScoringV2({ matchId, settings = {}, onBack, onViewScorec
     }
 
     if (currentInnings === 2) {
-      const firstBalls = await getBalls(matchId, 1)
       setFirstInningsScore(calculateScore(firstBalls).runs)
     } else if (b.length > 0) {
       // On resume, detect a 1st innings that already finished so the break screen

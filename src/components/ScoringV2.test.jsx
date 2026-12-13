@@ -709,3 +709,13 @@ describe('ScoringV2 - next bowler suggestion', () => {
     expect(screen.getByText('Continue with George')).toBeInTheDocument()
   })
 })
+
+describe('ScoringV2 - reopening a match in progress', () => {
+  it('restores the batsmen in the first render that shows the match', async () => {
+    const id = await createV2Match({ totalOvers: 5 })
+    await addBall({ matchId: id, innings: 1, batsmanIndex: 0, bowlerIndex: 0, bowlerName: 'George', runs: 1, isExtra: false, isWicket: false })
+    renderV2(id)
+    await waitFor(() => screen.getByText('W'))
+    expect(screen.getByText('*Bob')).toBeInTheDocument()
+  })
+})

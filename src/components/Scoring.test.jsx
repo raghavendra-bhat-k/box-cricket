@@ -1842,3 +1842,20 @@ describe('Scoring - next bowler suggestion', () => {
     })
   })
 })
+
+describe('Scoring - reopening a match in progress', () => {
+  it('shows the restored match straight away, never the empty-match opening-batsmen sheet', async () => {
+    const id = await createTestMatch()
+    await addBall({ matchId: id, innings: 1, batsmanIndex: 0, bowlerIndex: 0, bowlerName: 'George', runs: 1, isExtra: false, isWicket: false })
+    // Record every DOM change during the load to catch even a one-render flash.
+    let flashed = false
+    const observer = new MutationObserver(() => {
+      if (document.body.textContent.includes('Opening Batsmen')) flashed = true
+    })
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true })
+    renderScoring(id)
+    await waitFor(() => expect(screen.getByText('*Bob')).toBeInTheDocument())
+    observer.disconnect()
+    expect(flashed).toBe(false)
+  })
+})
