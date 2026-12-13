@@ -18,6 +18,22 @@ function formatGroupDate(dayKey) {
   })
 }
 
+function formatStart(dateStr) {
+  const d = new Date(dateStr)
+  const day = d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })
+  const time = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
+  return `${day} · ${time}`
+}
+
+// Number each match within its group by start time — Match 1 is the earliest —
+// so a match can be referred to unambiguously ("Match 3"). Derived at display
+// time, so older matches get a number too and nothing new is stored.
+function numberMatches(matches) {
+  const ordered = [...matches].sort((a, b) =>
+    (new Date(a.date).getTime() - new Date(b.date).getTime()) || ((a.id ?? 0) - (b.id ?? 0)))
+  return new Map(ordered.map((m, i) => [m.id, i + 1]))
+}
+
 function makeGroups(matches) {
   const byKey = new Map()
   for (const match of matches) {
@@ -40,6 +56,7 @@ function makeGroups(matches) {
     group.matches.push(match)
     group.latestTime = Math.max(group.latestTime, new Date(match.date).getTime())
   }
+  for (const group of byKey.values()) group.numbers = numberMatches(group.matches)
   return [...byKey.values()].sort((a, b) => b.latestTime - a.latestTime)
 }
 
@@ -152,12 +169,15 @@ export default function MatchList({
                 {group.matches.map(m => (
                   <div key={m.id} className="card match-item">
                     <div>
+                      <div className="match-heading">
+                        <span className="match-number">Match {group.numbers.get(m.id)}</span>
+                        <span className="match-start">{formatStart(m.date)}</span>
+                      </div>
                       <div className="teams">{m.teamA.name} vs {m.teamB.name}</div>
                       {m.tournamentName && <div className="status">Tournament: {m.tournamentName}</div>}
                       <div className={`status ${m.status}`}>
                         {m.status === 'live' ? 'In Progress' : m.result || 'Completed'}
                       </div>
-                      <div className="status">{new Date(m.date).toLocaleDateString()}</div>
                     </div>
                     <div className="match-actions">
                       {m.status === 'live' && (
