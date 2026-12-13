@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react'
 import { getMatch, updateMatch, getBalls, addBall, removeLastBall, updateBall } from '../db'
-import { calculateScore, getCurrentOver, ballDisplay, formatOvers, restoreStateFromBalls, nextAvailableBatsman, wicketDeliveryOptions, buildWicketBall } from '../utils/scoring'
+import { calculateScore, getCurrentOver, ballDisplay, formatOvers, restoreStateFromBalls, nextAvailableBatsman, bowlingRotation, nextBowlerIndex, bowlerSlotForName, wicketDeliveryOptions, buildWicketBall } from '../utils/scoring'
 import { remapBattingIndices, reorderIndexMap, isIdentityOrder, removalIndexMap, battingIndicesUsed, creaseAtBall, incomingBatsmanOptions, replaceInLaterBalls } from '../utils/lineup'
 import MiniScorebar from './MiniScorebar'
 import BallLog from './BallLog'
@@ -12,6 +12,19 @@ import DragList from './DragList'
 function openersOf(match, innings) {
   const o = match?.openingBatsmen?.[innings]
   return { striker: o?.striker ?? 0, nonStriker: o?.nonStriker ?? 1 }
+}
+
+// Bowling rotation for an innings (v1: team B bowls first), padded to the team size.
+function rotationOf(match, innings) {
+  const key = innings === 1 ? 'teamB' : 'teamA'
+  const size = (key === 'teamA' ? match?.teamASize : match?.teamBSize) ?? match?.playersPerSide ?? 0
+  return bowlingRotation(match?.[key], size)
+}
+
+// Where a replay of the ball log starts: the openers plus the bowling rotation, so
+// the default next-over bowler wraps round and skips the bowler who just bowled.
+function replayStartOf(match, innings) {
+  return { ...openersOf(match, innings), bowlingRotation: rotationOf(match, innings) }
 }
 
 export default function Scoring({ matchId, onBack, onViewScorecard, onShareSync }) {
@@ -71,7 +84,7 @@ export default function Scoring({ matchId, onBack, onViewScorecard, onShareSync 
 
     // Restore player positions from ball history, starting from the chosen openers.
     const opening = openersOf(m, currentInnings)
-    const restored = restoreStateFromBalls(b, opening)
+    const restored = restoreStateFromBalls(b, { ...opening, bowlingRotation: rotationOf(m, currentInnings) })
     setStriker(restored.striker)
     setNonStriker(restored.nonStriker)
     setBowlerIdx(restored.bowlerIdx)
@@ -211,7 +224,7 @@ export default function Scoring({ matchId, onBack, onViewScorecard, onShareSync 
     if (newLegalBalls > 0 && newLegalBalls % 6 === 0 && isLegal) {
       // Strike rotates at the over end even when a wicket fell on the last ball.
       ;[newStriker, newNonStriker] = [newNonStriker, newStriker]
-      newBowlerIdx++
+      newBowlerIdx = nextBowlerIndex(bowlerIdx, rotationOf(match, innings), ball.bowlerName)
       overJustEnded = true
     }
 
@@ -293,7 +306,7 @@ export default function Scoring({ matchId, onBack, onViewScorecard, onShareSync 
   }
 
   function recalculateState(updatedBalls) {
-    const restored = restoreStateFromBalls(updatedBalls, openersOf(match, innings))
+    const restored = restoreStateFromBalls(updatedBalls, replayStartOf(match, innings))
     setStriker(restored.striker)
     setNonStriker(restored.nonStriker)
     setBowlerIdx(restored.bowlerIdx)
@@ -362,10 +375,9 @@ export default function Scoring({ matchId, onBack, onViewScorecard, onShareSync 
     if (!trimmed) return
     const bowlingTeamKey = innings === 1 ? 'teamB' : 'teamA'
     const team = match[bowlingTeamKey]
-    const idx = pendingBowlerIdx ?? bowlerIdx
-    const bowlingOrder = [...(team.bowlingOrder || team.players || [])]
-    while (bowlingOrder.length <= idx) bowlingOrder.push('')
-    bowlingOrder[idx] = trimmed
+    const current = pendingBowlerIdx ?? bowlerIdx
+    // Select the named bowler's own slot; never overwrite another bowler's slot.
+    const { index: idx, order: bowlingOrder } = bowlerSlotForName(rotationOf(match, innings), trimmed, current)
     await updateMatch(matchId, { [bowlingTeamKey]: { ...team, bowlingOrder } })
     setMatch(prev => ({ ...prev, [bowlingTeamKey]: { ...prev[bowlingTeamKey], bowlingOrder } }))
     setBowlerIdx(idx)

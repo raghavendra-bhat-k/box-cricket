@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react'
 import { getMatch, updateMatch, getBalls, addBall, removeLastBall, updateBall, deleteBall, appendAudit } from '../db'
-import { calculateScore, getCurrentOver, ballDisplay, formatOvers, restoreStateFromBalls, nextAvailableBatsman, wicketDeliveryOptions, buildWicketBall } from '../utils/scoring'
+import { calculateScore, getCurrentOver, ballDisplay, formatOvers, restoreStateFromBalls, nextAvailableBatsman, bowlingRotation, wicketDeliveryOptions, buildWicketBall } from '../utils/scoring'
 import { isFeatureEnabled } from '../settings'
 import { needsBowlerAtBoundary, currentInPlayStep } from '../utils/matchFlow'
 import MiniScorebar from './MiniScorebar'
@@ -25,10 +25,21 @@ import Icon from './Icon'
 // The guided opening line-up (openingSetup) applies to the first innings. Every
 // replay of the ball log starts from it — otherwise the chosen non-striker is lost
 // after the first ball, an undo or a reload.
+// The bowling rotation rides along so the default next-over bowler wraps round the
+// rotation and skips the bowler who just bowled.
 function openersFor(match, innings) {
   const o = innings === 1 ? match?.openingSetup : null
-  if (!o) return {}
-  return { striker: o.striker, nonStriker: o.nonStriker, bowlerIdx: o.bowlerIndex }
+  const rotation = { bowlingRotation: rotationFor(match, innings) }
+  if (!o) return rotation
+  return { striker: o.striker, nonStriker: o.nonStriker, bowlerIdx: o.bowlerIndex, ...rotation }
+}
+
+// Bowling rotation for an innings: the toss decides who bowls first (team B by default).
+function rotationFor(match, innings) {
+  const firstBat = match?.toss?.battingFirst === 'B' ? 'teamB' : 'teamA'
+  const key = innings === 1 ? (firstBat === 'teamA' ? 'teamB' : 'teamA') : firstBat
+  const size = (key === 'teamA' ? match?.teamASize : match?.teamBSize) ?? match?.playersPerSide ?? 0
+  return bowlingRotation(match?.[key], size)
 }
 
 export default function ScoringV2({ matchId, settings = {}, onBack, onViewScorecard }) {

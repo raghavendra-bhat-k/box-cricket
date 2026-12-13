@@ -1747,3 +1747,96 @@ describe('Scoring - editing a ball into a wicket picks the next batsman', () => 
     await waitFor(() => expect(crease()).toEqual(['*Alice', 'Bob']))
   })
 })
+
+// ─── Bowler rotation ────────────────────────────────────────────
+
+describe('Scoring - next bowler suggestion', () => {
+  async function seedDots(id, count, bowlerIndex, bowlerName) {
+    for (let i = 0; i < count; i++) {
+      await addBall({
+        matchId: id, innings: 1, over: 0, ballInOver: i, runs: 0,
+        isExtra: false, extraType: null, extraRuns: 0,
+        isWicket: false, dismissalType: null, batsmanIndex: 0, bowlerIndex, bowlerName,
+      })
+    }
+  }
+  async function tapDot(id, expectedCount) {
+    fireEvent.click(screen.getByText('0'))
+    await waitFor(async () => expect(await getBalls(id, 1)).toHaveLength(expectedCount))
+  }
+  const banner = () => document.querySelector('.bowler-change-banner')
+
+  it('wraps back to the first bowler after the last one in the rotation', async () => {
+    const id = await createTestMatch({ totalOvers: 10 })
+    await seedDots(id, 5, 5, 'Leo')
+    renderScoring(id)
+    await waitFor(() => screen.getByText('0'))
+    await tapDot(id, 6)
+    // Previously ran off the end of the list to "Bowl 7".
+    await waitFor(() => expect(banner()).toHaveTextContent('George bowling next'))
+  })
+
+  it('suggests the wrapped bowler when a match is reopened', async () => {
+    const id = await createTestMatch({ totalOvers: 10 })
+    await seedDots(id, 6, 5, 'Leo')
+    renderScoring(id)
+    // Wait for the ball log to be replayed: the over-end strike change puts Bob on strike.
+    await waitFor(() => expect(screen.getByText('*Bob')).toBeInTheDocument())
+    const bowlerSpan = [...document.querySelectorAll('.name')].find(e => e.parentElement.textContent.includes('-0-0'))
+    expect(bowlerSpan).toHaveTextContent('George')
+    expect(screen.queryByText(/Bowl 7/)).not.toBeInTheDocument()
+  })
+
+  it('picking a bowler out of turn keeps the rotation and does not repeat that bowler', async () => {
+    const id = await createTestMatch({ totalOvers: 10 })
+    await seedDots(id, 5, 0, 'George')
+    renderScoring(id)
+    await waitFor(() => screen.getByText('0'))
+    await tapDot(id, 6)
+    await waitFor(() => expect(banner()).toHaveTextContent('Helen bowling next'))
+
+    // Iris bowls over 2 instead of Helen.
+    fireEvent.click(within(banner()).getByText('Change'))
+    await waitFor(() => screen.getByText("Who's bowling?"))
+    fireEvent.click(screen.getAllByText('Iris')[0])
+    await waitFor(() => expect(screen.queryByText("Who's bowling?")).not.toBeInTheDocument())
+
+    // The rotation is untouched: Helen is not overwritten by Iris.
+    const m = await db.matches.get(id)
+    expect(m.teamB.bowlingOrder).toEqual(['George', 'Helen', 'Iris', 'Jack', 'Kate', 'Leo'])
+
+    for (let i = 7; i <= 12; i++) await tapDot(id, i)
+    const balls = await getBalls(id, 1)
+    expect(balls.slice(6).every(b => b.bowlerName === 'Iris')).toBe(true)
+    // Previously the slot after Iris also held "Iris", so she was suggested again.
+    await waitFor(() => expect(banner()).toHaveTextContent('Jack bowling next'))
+  })
+
+  it('skips the bowler who just bowled when older data listed them twice', async () => {
+    const id = await createTestMatch({ totalOvers: 10 })
+    const m = await db.matches.get(id)
+    await db.matches.update(id, { teamB: { ...m.teamB, bowlingOrder: ['George', 'George', 'Iris', 'Jack', 'Kate', 'Leo'] } })
+    await seedDots(id, 5, 0, 'George')
+    renderScoring(id)
+    await waitFor(() => screen.getByText('0'))
+    await tapDot(id, 6)
+    await waitFor(() => expect(banner()).toHaveTextContent('Iris bowling next'))
+  })
+
+  it('a typed new bowler name fills an unnamed slot instead of replacing a bowler', async () => {
+    const id = await createTestMatch({ totalOvers: 10, teamBPlayers: ['George', 'Helen', '', '', '', ''] })
+    renderScoring(id)
+    await waitFor(() => screen.getByText('0'))
+    // Dismiss the opening-batsmen sheet with the default order.
+    fireEvent.click(screen.getByText(/Use batting order/))
+    await waitFor(() => expect(screen.queryByText('Opening Batsmen')).not.toBeInTheDocument())
+    fireEvent.click(screen.getByText('George'))
+    await waitFor(() => screen.getByText("Who's bowling?"))
+    fireEvent.change(screen.getByPlaceholderText('Search player name…'), { target: { value: 'Zed' } })
+    fireEvent.click(screen.getByText('+ Use "Zed"'))
+    await waitFor(async () => {
+      const m = await db.matches.get(id)
+      expect(m.teamB.bowlingOrder.slice(0, 3)).toEqual(['George', 'Helen', 'Zed'])
+    })
+  })
+})
