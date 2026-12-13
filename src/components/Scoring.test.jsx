@@ -1765,12 +1765,14 @@ describe('Scoring - next bowler suggestion', () => {
     await waitFor(async () => expect(await getBalls(id, 1)).toHaveLength(expectedCount))
   }
   const banner = () => document.querySelector('.bowler-change-banner')
+  // Wait until the seeded balls are loaded (the bowler's figures show 5 balls).
+  const waitForSeeded = () => waitFor(() => expect(document.body.textContent).toContain('0.5-0-0'))
 
   it('wraps back to the first bowler after the last one in the rotation', async () => {
     const id = await createTestMatch({ totalOvers: 10 })
     await seedDots(id, 5, 5, 'Leo')
     renderScoring(id)
-    await waitFor(() => screen.getByText('0'))
+    await waitForSeeded()
     await tapDot(id, 6)
     // Previously ran off the end of the list to "Bowl 7".
     await waitFor(() => expect(banner()).toHaveTextContent('George bowling next'))
@@ -1791,7 +1793,7 @@ describe('Scoring - next bowler suggestion', () => {
     const id = await createTestMatch({ totalOvers: 10 })
     await seedDots(id, 5, 0, 'George')
     renderScoring(id)
-    await waitFor(() => screen.getByText('0'))
+    await waitForSeeded()
     await tapDot(id, 6)
     await waitFor(() => expect(banner()).toHaveTextContent('Helen bowling next'))
 
@@ -1818,7 +1820,7 @@ describe('Scoring - next bowler suggestion', () => {
     await db.matches.update(id, { teamB: { ...m.teamB, bowlingOrder: ['George', 'George', 'Iris', 'Jack', 'Kate', 'Leo'] } })
     await seedDots(id, 5, 0, 'George')
     renderScoring(id)
-    await waitFor(() => screen.getByText('0'))
+    await waitForSeeded()
     await tapDot(id, 6)
     await waitFor(() => expect(banner()).toHaveTextContent('Iris bowling next'))
   })

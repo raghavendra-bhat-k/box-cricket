@@ -701,7 +701,8 @@ describe('ScoringV2 - next bowler suggestion', () => {
       await addBall({ matchId: id, innings: 1, batsmanIndex: 0, bowlerIndex: 2, bowlerName: 'Iris', runs: 0, isExtra: false, isWicket: false })
     }
     renderV2(id, { guidedScoring: true, toss: true, openingBatsmen: true, forceBowlerEachOver: true, detailedWicket: true })
-    await waitFor(() => screen.getByRole('button', { name: '0' }))
+    // Wait until the seeded balls are loaded (Iris's figures show 5 balls).
+    await waitFor(() => expect(document.body.textContent).toContain('0.5-0-0'))
     fireEvent.click(screen.getByRole('button', { name: '0' }))
     await waitFor(() => expect(screen.getByText(/Who bowls over 2/)).toBeInTheDocument())
     // Iris was the last of three bowlers; previously this offered "Bowler 4".
