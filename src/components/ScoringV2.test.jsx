@@ -689,3 +689,33 @@ describe('ScoringV2 - chosen openers survive replay', () => {
     expect(names).toEqual(['*Charlie', 'Alice'])
   })
 })
+
+describe('ScoringV2 - next bowler suggestion', () => {
+  it('wraps the forced next-over bowler back to the first bowler', async () => {
+    const id = await createV2Match({ totalOvers: 5 })
+    await db.matches.update(id, {
+      toss: { wonBy: 'A', decision: 'bat', battingFirst: 'A' },
+      openingSetup: { striker: 0, nonStriker: 1, bowlerIndex: 2 },
+    })
+    for (let i = 0; i < 5; i++) {
+      await addBall({ matchId: id, innings: 1, batsmanIndex: 0, bowlerIndex: 2, bowlerName: 'Iris', runs: 0, isExtra: false, isWicket: false })
+    }
+    renderV2(id, { guidedScoring: true, toss: true, openingBatsmen: true, forceBowlerEachOver: true, detailedWicket: true })
+    // Wait until the seeded balls are loaded (Iris's figures show 5 balls).
+    await waitFor(() => expect(document.body.textContent).toContain('0.5-0-0'))
+    fireEvent.click(screen.getByRole('button', { name: '0' }))
+    await waitFor(() => expect(screen.getByText(/Who bowls over 2/)).toBeInTheDocument())
+    // Iris was the last of three bowlers; previously this offered "Bowler 4".
+    expect(screen.getByText('Continue with George')).toBeInTheDocument()
+  })
+})
+
+describe('ScoringV2 - reopening a match in progress', () => {
+  it('restores the batsmen in the first render that shows the match', async () => {
+    const id = await createV2Match({ totalOvers: 5 })
+    await addBall({ matchId: id, innings: 1, batsmanIndex: 0, bowlerIndex: 0, bowlerName: 'George', runs: 1, isExtra: false, isWicket: false })
+    renderV2(id)
+    await waitFor(() => screen.getByText('W'))
+    expect(screen.getByText('*Bob')).toBeInTheDocument()
+  })
+})

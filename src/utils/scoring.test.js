@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest'
 import {
+  bowlingRotation,
+  nextBowlerIndex,
+  bowlerSlotForName,
   calculateScore,
   formatOvers,
   calculateRR,
@@ -970,5 +973,95 @@ describe('restoreStateFromBalls — chosen openers', () => {
 
   it('defaults to batsmen 0 and 1 without openers', () => {
     expect(restoreStateFromBalls([])).toEqual({ striker: 0, nonStriker: 1, bowlerIdx: 0 })
+  })
+})
+
+// ─── Bowler rotation ────────────────────────────────────────────
+
+describe('bowlingRotation', () => {
+  it('uses bowlingOrder when set, padded to the team size', () => {
+    expect(bowlingRotation({ bowlingOrder: ['A', 'B'], players: ['X'] }, 4)).toEqual(['A', 'B', '', ''])
+  })
+  it('falls back to the player list', () => {
+    expect(bowlingRotation({ players: ['A', 'B', 'C'] }, 3)).toEqual(['A', 'B', 'C'])
+  })
+  it('keeps names added beyond the team size', () => {
+    expect(bowlingRotation({ bowlingOrder: ['A', 'B', 'C'] }, 2)).toEqual(['A', 'B', 'C'])
+  })
+  it('handles a missing team', () => {
+    expect(bowlingRotation(undefined, 2)).toEqual(['', ''])
+    expect(bowlingRotation(undefined)).toEqual([])
+  })
+})
+
+describe('nextBowlerIndex', () => {
+  const rot = ['A', 'B', 'C', 'D']
+  it('moves to the next bowler in the rotation', () => {
+    expect(nextBowlerIndex(0, rot, 'A')).toBe(1)
+  })
+  it('wraps back to the first bowler after the last', () => {
+    expect(nextBowlerIndex(3, rot, 'D')).toBe(0)
+  })
+  it('wraps an out-of-range index from older data', () => {
+    expect(nextBowlerIndex(8, rot, 'Bowl 9')).toBe(1)
+  })
+  it('skips the next slot when it holds the bowler who just bowled', () => {
+    expect(nextBowlerIndex(1, ['A', 'C', 'C', 'D'], 'C')).toBe(3)
+    expect(nextBowlerIndex(0, ['A', 'b ', 'B', 'D'], 'B')).toBe(3) // case/space-insensitive
+  })
+  it('uses the slot name when the ball has no bowler name', () => {
+    expect(nextBowlerIndex(0, ['A', 'A', 'C'])).toBe(2)
+  })
+  it('rotates unnamed slots too', () => {
+    expect(nextBowlerIndex(1, ['A', '', ''], '')).toBe(2)
+    expect(nextBowlerIndex(2, ['A', '', ''], '')).toBe(0)
+  })
+  it('falls back to the next slot when every slot is the same bowler', () => {
+    expect(nextBowlerIndex(0, ['A', 'A'], 'A')).toBe(1)
+    expect(nextBowlerIndex(0, ['A'], 'A')).toBe(0)
+  })
+  it('keeps the legacy +1 without a rotation', () => {
+    expect(nextBowlerIndex(5, undefined, 'X')).toBe(6)
+    expect(nextBowlerIndex(5, [], 'X')).toBe(6)
+  })
+})
+
+describe('bowlerSlotForName', () => {
+  it('selects the existing slot of a named bowler without changing the rotation', () => {
+    const r = bowlerSlotForName(['A', 'B', 'C', 'D'], 'c', 1)
+    expect(r).toEqual({ index: 2, order: ['A', 'B', 'C', 'D'] })
+  })
+  it('names the current slot when it is unnamed', () => {
+    expect(bowlerSlotForName(['A', '', ''], 'Z', 2)).toEqual({ index: 2, order: ['A', '', 'Z'] })
+  })
+  it('fills the first unnamed slot when the current slot has a bowler', () => {
+    expect(bowlerSlotForName(['A', '', ''], ' Z ', 0)).toEqual({ index: 1, order: ['A', 'Z', ''] })
+  })
+  it('adds a new name to the end when every slot is named', () => {
+    expect(bowlerSlotForName(['A', 'B'], 'Z', 0)).toEqual({ index: 2, order: ['A', 'B', 'Z'] })
+  })
+  it('handles an empty rotation and no current slot', () => {
+    expect(bowlerSlotForName(undefined, 'Z')).toEqual({ index: 0, order: ['Z'] })
+  })
+})
+
+describe('restoreStateFromBalls with a bowling rotation', () => {
+  const over = (bowlerIndex, bowlerName) => Array.from({ length: 6 }, () => ({
+    runs: 0, isExtra: false, isWicket: false, batsmanIndex: 0, bowlerIndex, bowlerName,
+  }))
+  it('wraps to the first bowler after the last one bowls', () => {
+    const r = restoreStateFromBalls(over(2, 'C'), { bowlingRotation: ['A', 'B', 'C'] })
+    expect(r.bowlerIdx).toBe(0)
+  })
+  it('skips a duplicated name for the bowler who just bowled', () => {
+    const r = restoreStateFromBalls(over(1, 'C'), { bowlingRotation: ['A', 'C', 'C', 'D'] })
+    expect(r.bowlerIdx).toBe(3)
+  })
+  it('keeps the legacy next index without a rotation', () => {
+    expect(restoreStateFromBalls(over(2, 'C')).bowlerIdx).toBe(3)
+  })
+  it('does not change the bowler mid-over', () => {
+    const r = restoreStateFromBalls(over(2, 'C').slice(0, 3), { bowlingRotation: ['A', 'B', 'C'] })
+    expect(r.bowlerIdx).toBe(2)
   })
 })

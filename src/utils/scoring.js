@@ -210,12 +210,65 @@ export function nextAvailableBatsman(s, ns, outSet) {
   return i
 }
 
+// The bowling rotation for a team: its bowlingOrder (or player list) padded to the
+// team size, so unnamed slots ("Bowl 4") still take their turn. Names added beyond
+// the team size extend the rotation instead of being dropped.
+export function bowlingRotation(team, size = 0) {
+  const base = team?.bowlingOrder?.length ? team.bowlingOrder : (team?.players || [])
+  const len = Math.max(size || 0, base.length)
+  return Array.from({ length: len }, (_, i) => base[i] || '')
+}
+
+const normName = n => (n || '').trim().toLowerCase()
+
+// Default bowler for the next over. Moves to the next slot in the rotation, wraps
+// back to the first bowler after the last one (instead of running off the end into
+// "Bowl 9"), and never suggests the bowler who just bowled the over — even if older
+// data left that bowler's name in two slots. Without a rotation it keeps the legacy
+// behaviour (lastIdx + 1). A one-bowler rotation can only suggest that bowler.
+export function nextBowlerIndex(lastIdx, rotation, lastName) {
+  const size = rotation?.length ?? 0
+  if (!size) return lastIdx + 1
+  const last = normName(lastName ?? rotation[lastIdx])
+  for (let step = 1; step <= size; step++) {
+    const i = (lastIdx + step) % size
+    if (i === lastIdx) continue
+    if (last && normName(rotation[i]) === last) continue
+    return i
+  }
+  return (lastIdx + 1) % size
+}
+
+// Slot to use when the scorer picks a bowler by name. An existing name selects its
+// own slot (never overwriting another bowler's slot, which used to duplicate the
+// name and lose the bowler it replaced). A new name fills the current slot if it is
+// unnamed, else the first unnamed slot, else is added to the end. Returns the slot
+// and the rotation with the name in place.
+export function bowlerSlotForName(rotation, name, currentIdx) {
+  const order = [...(rotation || [])]
+  const wanted = normName(name)
+  const existing = order.findIndex(n => normName(n) === wanted)
+  if (existing >= 0) return { index: existing, order }
+  let index
+  if (currentIdx != null && currentIdx >= 0 && !order[currentIdx]) index = currentIdx
+  else {
+    index = order.findIndex(n => !n)
+    if (index < 0) index = order.length
+  }
+  while (order.length <= index) order.push('')
+  order[index] = name.trim()
+  return { index, order }
+}
+
 // Reconstruct striker, nonStriker, bowlerIdx from ball history (for resume).
 // The recorded batsmanIndex on each ball is the ground truth for who was on strike,
 // so we re-sync to it every ball. This keeps the reconstruction correct even when
 // batsmen came in out of order via the "Who's next?" picker.
 // `initial` is the innings' opening line-up ({ striker, nonStriker, bowlerIdx }); it
 // defaults to batsmen 0 and 1 and bowler 0 for matches that never chose openers.
+// `initial.bowlingRotation` (see bowlingRotation) makes the over-end default bowler
+// wrap around and skip the bowler who just bowled; without it the default is the
+// legacy next index.
 export function restoreStateFromBalls(ballHistory, initial = {}) {
   let s = initial.striker ?? 0, ns = initial.nonStriker ?? 1, bowler = initial.bowlerIdx ?? 0
   let legalBalls = 0
@@ -281,7 +334,7 @@ export function restoreStateFromBalls(ballHistory, initial = {}) {
     // so the not-out batsman takes strike for the next over.
     if (legalBalls > 0 && legalBalls % 6 === 0 && isLegal) {
       ;[s, ns] = [ns, s]
-      bowler++
+      bowler = nextBowlerIndex(bowler, initial.bowlingRotation, ball.bowlerName)
     }
   }
 
