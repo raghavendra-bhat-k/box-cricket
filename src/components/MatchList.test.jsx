@@ -255,3 +255,62 @@ describe('MatchList - summary', () => {
     expect(onSummary).toHaveBeenCalledWith({ type: 'day', value: '2026-06-20', title: jun20Label })
   })
 })
+
+describe('MatchList - match identifier', () => {
+  const base = { status: 'completed', totalOvers: 2, playersPerSide: 3 }
+  const teams = (a, b) => ({ teamA: { name: a, players: [] }, teamB: { name: b, players: [] } })
+  const startLabel = iso => {
+    const d = new Date(iso)
+    return `${d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })} · ${d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`
+  }
+  const cardFor = teamsText => screen.getByText(teamsText).closest('.match-item')
+  const renderList = () => render(<MatchList onResume={onResume} onView={onView} onRematch={onRematch} onImportFile={onImportFile} />)
+
+  it('numbers tournament matches by start time across days, Match 1 being the earliest', async () => {
+    // Added out of order, spanning two days.
+    await db.matches.add({ ...base, ...teams('Third A', 'Third B'), tournamentName: 'Cup', date: '2026-06-21T09:30:00.000Z', dayKey: '2026-06-21' })
+    await db.matches.add({ ...base, ...teams('First A', 'First B'), tournamentName: 'Cup', date: '2026-06-20T08:00:00.000Z', dayKey: '2026-06-20' })
+    await db.matches.add({ ...base, ...teams('Second A', 'Second B'), tournamentName: 'Cup', date: '2026-06-20T11:15:00.000Z', dayKey: '2026-06-20' })
+    renderList()
+    await waitFor(() => screen.getByText('First A vs First B'))
+
+    expect(within(cardFor('First A vs First B')).getByText('Match 1')).toBeInTheDocument()
+    expect(within(cardFor('Second A vs Second B')).getByText('Match 2')).toBeInTheDocument()
+    expect(within(cardFor('Third A vs Third B')).getByText('Match 3')).toBeInTheDocument()
+  })
+
+  it('shows the start date and time on each match', async () => {
+    const iso = '2026-06-20T11:15:00.000Z'
+    await db.matches.add({ ...base, ...teams('Timed A', 'Timed B'), tournamentName: 'Cup', date: iso, dayKey: '2026-06-20' })
+    renderList()
+    await waitFor(() => screen.getByText('Timed A vs Timed B'))
+    expect(within(cardFor('Timed A vs Timed B')).getByText(startLabel(iso))).toBeInTheDocument()
+  })
+
+  it('numbers each group separately', async () => {
+    await db.matches.add({ ...base, ...teams('Cup A', 'Cup B'), tournamentName: 'Cup', date: '2026-06-20T08:00:00.000Z', dayKey: '2026-06-20' })
+    await db.matches.add({ ...base, ...teams('Cup C', 'Cup D'), tournamentName: 'Cup', date: '2026-06-20T09:00:00.000Z', dayKey: '2026-06-20' })
+    await db.matches.add({ ...base, ...teams('Day A', 'Day B'), tournamentName: '', date: '2026-06-20T10:00:00.000Z', dayKey: '2026-06-20' })
+    renderList()
+    // Expand both groups.
+    await waitFor(() => screen.getByText('Cup'))
+    for (const title of ['Cup', jun20Label]) {
+      const group = screen.getByText(title).closest('.match-group')
+      if (!group.querySelector('.match-item')) fireEvent.click(within(group).getByText(title))
+    }
+    await waitFor(() => screen.getByText('Day A vs Day B'))
+    expect(within(cardFor('Cup C vs Cup D')).getByText('Match 2')).toBeInTheDocument()
+    // The match-day group starts its own count.
+    expect(within(cardFor('Day A vs Day B')).getByText('Match 1')).toBeInTheDocument()
+  })
+
+  it('orders matches with the same start time by when they were added', async () => {
+    const iso = '2026-06-20T08:00:00.000Z'
+    await db.matches.add({ ...base, ...teams('Early A', 'Early B'), tournamentName: 'Cup', date: iso, dayKey: '2026-06-20' })
+    await db.matches.add({ ...base, ...teams('Late A', 'Late B'), tournamentName: 'Cup', date: iso, dayKey: '2026-06-20' })
+    renderList()
+    await waitFor(() => screen.getByText('Early A vs Early B'))
+    expect(within(cardFor('Early A vs Early B')).getByText('Match 1')).toBeInTheDocument()
+    expect(within(cardFor('Late A vs Late B')).getByText('Match 2')).toBeInTheDocument()
+  })
+})
